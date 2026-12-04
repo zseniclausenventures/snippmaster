@@ -363,10 +363,26 @@ def clip_audio_filter(boost, denoise):
 
 
 def write_json(path, data):
+    """Skriver JSON atomisk. På Windows kan erstatningen nektes et øyeblikk mens appen eller
+    antivirus leser filen (WinError 5/32), så vi prøver igjen i opptil fem sekunder."""
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    delay = 0.02
+    for _ in range(40):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(delay)
+            delay = min(delay * 1.5, 0.25)
+    # Siste utvei: skriv rett inn i filen i stedet for å bytte den ut.
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
 
 
 class Status:
@@ -385,7 +401,12 @@ class Status:
             self.data.setdefault("stages", {})[kw["stage"]] = kw["stage_started"]
         self.data.update(kw)
         self.data["updated"] = time.time()
-        write_json(self.path, self.data)
+        try:
+            write_json(self.path, self.data)
+        except Exception as e:
+            # En statusfil som ikke kan skrives akkurat nå, skal aldri stoppe selve jobben.
+            # Neste oppdatering skriver hele tilstanden på nytt.
+            print("Kunne ikke oppdatere status (%s), fortsetter." % e, file=sys.stderr, flush=True)
 
 
 def hf_token():

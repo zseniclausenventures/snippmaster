@@ -18,6 +18,8 @@
 
 - Personvern: worker setter `PYANNOTE_METRICS_ENABLED=0`, `HF_HUB_DISABLE_TELEMETRY=1` og `DO_NOT_TRACK=1`. Electron har `spellcheck: false` (ellers laster Chromium ordbøker fra Google). Nettbruk kun for nedlasting av verktøy og modeller. Ikke legg til statistikk, opplasting eller eksterne ressurser (skrifter, CDN). Skrifter er systemskrifter.
 
+- `write_json` prøver `os.replace` på nytt i opptil 5 s (Windows nekter mens filen leses), og skriver direkte som siste utvei. `Status.set` kaster aldri: statusfeil skal ikke stoppe en jobb.
+
 ## Utgivelse
 - Øk `version` i package.json og push til main. GitHub Actions bygger Mac (signert og notarisert) og Windows, og lager release `v<versjon>` automatisk.
 - Installasjon på Windows: `irm https://raw.githubusercontent.com/zseniclausenventures/snippmaster/main/scripts/install-windows.ps1 | iex`
