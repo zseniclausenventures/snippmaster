@@ -62,7 +62,7 @@ try {
 } catch {
   Write-Host ''
   Write-Host ('STOPPET: ' + $_.Exception.Message) -ForegroundColor Red
-  Write-Host 'Ta et skjermbilde av dette vinduet og send det til Claude.'
+  Write-Host 'Ta et skjermbilde av dette vinduet og lag en sak på https://github.com/zseniclausenventures/snippmaster/issues'
 } finally {
   Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 }

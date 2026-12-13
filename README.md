@@ -26,6 +26,17 @@ Du trenger 15 GB ledig plass og nettilgang første gang. Appen laster selv ned d
 
 ### Windows
 
+Et NVIDIA-skjermkort gir full fart. Uten det går transkriberingen på prosessoren og tar lengre tid. Velg én av måtene under.
+
+**Måte 1: Last ned installasjonsfilen**
+
+1. Gå til [nyeste versjon](https://github.com/zseniclausenventures/snippmaster/releases/latest) og last ned `Snippmaster-Setup-....exe` under **Assets**.
+2. Kanskje sier nettleseren at filen ikke lastes ned ofte. Velg da **Keep** i Edge, eventuelt via **...**, eller **Keep anyway** under **Show more**.
+3. Åpne filen. Windows viser trolig en blå boks med teksten **Windows protected your PC**. Det skjer fordi appen ikke har et kjøpt signeringssertifikat, ikke fordi noe er galt. Trykk **More info** og deretter **Run anyway**.
+4. Følg installasjonen. Appen spør etter Hugging Face-nøkkelen første gang den starter (se under).
+
+**Måte 2: Én linje i PowerShell (ingen advarsel fra Windows)**
+
 1. Åpne PowerShell: trykk Windows-tasten, skriv `PowerShell` og trykk Enter.
 2. Lim inn denne linjen og trykk Enter:
 
@@ -35,11 +46,11 @@ Du trenger 15 GB ledig plass og nettilgang første gang. Appen laster selv ned d
 
 3. Lim inn Hugging Face-nøkkelen når du blir spurt (se under).
 
-Skriptet installerer og starter appen. Samme linje oppdaterer til nyeste versjon senere. Et NVIDIA-skjermkort gir full fart. Uten det går transkriberingen på prosessoren og tar lengre tid.
+Skriptet installerer og starter appen. Samme linje oppdaterer til nyeste versjon senere.
 
 ### Mac
 
-1. Last ned `Snippmaster-...-mac-arm64.dmg` fra [nyeste versjon](https://github.com/zseniclausenventures/snippmaster/releases).
+1. Last ned `Snippmaster-...-mac-arm64.dmg` fra [nyeste versjon](https://github.com/zseniclausenventures/snippmaster/releases/latest).
 2. Åpne filen og dra Snippmaster over i **Applications**.
 3. Start appen fra Applications. Appen er signert og godkjent av Apple, så den åpnes uten omveier.
 
@@ -73,7 +84,15 @@ Trykk **Ny video** og dra en video inn i vinduet, eller trykk **Finn video ...**
 
 Teksten vises ved siden av videoen, med tidspunkt og farge for hver taler. Skriv navn i talerfeltene øverst, så oppdateres hele teksten. Bruk **Søk i teksten** for å finne et ord, og **Kopier tekst** for å lime teksten inn et annet sted.
 
-Teksten lagres også automatisk i resultatmappen som `.txt` og som undertekstfil `.srt`.
+Teksten lagres også automatisk i resultatmappen, i tre formater:
+
+- `videonavn.docx`: Word-dokument med tittel, dato, talere og hele samtalen, med tidspunkt og talernavn foran hvert avsnitt
+- `videonavn.transkripsjon.txt`: ren tekst, én linje per tidspunkt
+- `videonavn.srt`: undertekstfil
+
+Har du gitt talerne navn, trykker du **Oppdater tekstfiler**. Da skrives alle tre filene på nytt med navnene i stedet for «Taler 1» og «Taler 2». Lukk Word-dokumentet først hvis det er åpent.
+
+**Hvor er resultatmappen?** Den er en undermappe med samme navn som videoen, i mappen der videoen ligger. Legger du videoene i en egen mappe, for eksempel `Videos\Snippmaster\Intervjuer\møte.mp4`, havner tekst og klipp i `Videos\Snippmaster\Intervjuer\møte\`.
 
 ### 4. Marker klipp
 
@@ -136,7 +155,7 @@ Den samme veiledningen finnes i appen under **Hjelp**.
 
 ### Innstillinger
 
-Under **Innstillinger** velger du hvilken mappe videoene hentes fra, og hvor klipp og tekst lagres. Standard er `Movies/Snippmaster` på Mac og `Videos\Snippmaster` på Windows.
+Under **Innstillinger** velger du hvilken mappe videoene hentes fra. Standard er `Movies/Snippmaster` på Mac og `Videos\Snippmaster` på Windows. Klipp og tekst lagres som standard sammen med videoen. Vil du samle alt ett annet sted, slår du av **Lagre transkripsjoner og klipp sammen med videoen** og velger en egen mappe.
 
 ## Personvern
 
@@ -182,7 +201,7 @@ Mac signeres og notariseres når disse secrets finnes:
 | `APPLE_APP_SPECIFIC_PASSWORD` | App-spesifikt passord fra account.apple.com |
 | `APPLE_TEAM_ID` | Team ID fra developer.apple.com |
 
-Windows bygges foreløpig usignert.
+Windows bygges foreløpig usignert. Brukere som laster ned .exe-filen får derfor SmartScreen-advarselen beskrevet under Installasjon. PowerShell-skriptet fjerner nedlastingsmerket og unngår advarselen.
 
 ## Lisens
 

@@ -208,6 +208,7 @@ kbd{font:11px "IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;bo
       <button id="copyBtn" hidden>Kopier tekst</button>
       <button id="finderBtn" hidden>Vis original</button>
       <button id="outBtn" hidden>Resultatmappe</button>
+      <button id="refreshBtn" hidden title="Skriver tekst, undertekster og Word-dokument på nytt i resultatmappen, med talernavnene du har gitt.">Oppdater tekstfiler</button>
       <button id="delBtn" hidden title="Sletter jobben fra listen. Klipp og tekstfiler i resultatmappen beholdes.">Slett</button>
     </div>
     <div class="body" id="body"></div>
@@ -644,6 +645,155 @@ def transcribe_ct2(wav, lang, st, duration):
     raise RuntimeError("Ingen Whisper-modell virket: %s" % last)
 
 
+LANG_NAMES = {"no": "norsk", "en": "engelsk", "hu": "ungarsk"}
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
+
+
+def _x(s):
+    """Tekst trygg for Word-XML: escape spesialtegn og fjern kontrolltegn Word ikke tåler."""
+    s = _XML_BAD.sub("", str(s))
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def _run(text, bold=False, color=None, size=None):
+    props = ""
+    if bold:
+        props += "<w:b/>"
+    if color:
+        props += '<w:color w:val="%s"/>' % color
+    if size:
+        props += '<w:sz w:val="%d"/><w:szCs w:val="%d"/>' % (size, size)
+    rpr = "<w:rPr>%s</w:rPr>" % props if props else ""
+    return '<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % (rpr, _x(text))
+
+
+def _para(runs, style=None):
+    ppr = '<w:pPr><w:pStyle w:val="%s"/></w:pPr>' % style if style else ""
+    return "<w:p>%s%s</w:p>" % (ppr, "".join(runs))
+
+
+def docx_paragraphs(lines, who, max_span=60.0):
+    """Slår sammen påfølgende linjer fra samme taler til ett avsnitt, så dokumentet leses som en samtale.
+    Et nytt avsnitt startes likevel etter max_span sekunder, så tidsstemplene ikke blir for glisne."""
+    out = []
+    for ln in lines:
+        sp, t = who(ln["sp"]), str(ln.get("t", "")).strip()
+        if not t:
+            continue
+        if out and out[-1]["sp"] == sp and ln["s"] - out[-1]["s"] < max_span:
+            out[-1]["t"] += " " + t
+        else:
+            out.append({"s": ln["s"], "sp": sp, "t": t})
+    return out
+
+
+def write_docx(path, data, lines, who, title, when):
+    """Lager et Word-dokument (.docx) med standardbiblioteket alene, så ingen ny pakke trengs."""
+    import zipfile
+    W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    lang = data.get("lang") or ""
+    meta = ["Transkribert " + time.strftime("%d.%m.%Y", time.localtime(when))]
+    if lang:
+        meta.append("Språk: " + LANG_NAMES.get(lang, lang))
+    if data.get("duration"):
+        meta.append("Varighet: " + fmt_ts(float(data["duration"])))
+    if data.get("model"):
+        meta.append("Modell: " + str(data["model"]))
+    speakers = []
+    for ln in lines:
+        n = who(ln["sp"])
+        if n not in speakers:
+            speakers.append(n)
+    body = [_para([_run(title)], "Title"), _para([_run(" · ".join(meta), color="666666", size=20)])]
+    if speakers:
+        body.append(_para([_run("Talere: ", bold=True, size=20), _run(", ".join(speakers), size=20)]))
+    body.append(_para([]))
+    for p in docx_paragraphs(lines, who):
+        body.append(_para([_run("[%s] " % fmt_ts(p["s"]), color="808080"), _run(p["sp"] + ": ", bold=True), _run(p["t"])]))
+    document = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document %s><w:body>%s'
+                '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1418" w:right="1418" w:bottom="1418" '
+                'w:left="1418" w:header="709" w:footer="709" w:gutter="0"/></w:sectPr></w:body></w:document>') % (W, "".join(body))
+    styles = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:styles %s>'
+              '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/>'
+              '<w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="nb-NO"/></w:rPr></w:rPrDefault>'
+              '<w:pPrDefault><w:pPr><w:spacing w:after="140" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
+              '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>'
+              '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'
+              '<w:qFormat/><w:pPr><w:spacing w:after="80"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/><w:szCs w:val="36"/></w:rPr></w:style>'
+              '</w:styles>') % W
+    ctypes = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+              '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+              '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+              '<Default Extension="xml" ContentType="application/xml"/>'
+              '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+              '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+              '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
+              '</Types>')
+    rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
+            '</Relationships>')
+    doc_rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+                '</Relationships>')
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
+    core = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" '
+            'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+            '<dc:title>%s</dc:title><dc:creator>Snippmaster</dc:creator>'
+            '<dcterms:created xsi:type="dcterms:W3CDTF">%s</dcterms:created></cp:coreProperties>') % (_x(title), stamp)
+    tmp = path + ".tmp"
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", ctypes)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("word/document.xml", document)
+        z.writestr("word/styles.xml", styles)
+        z.writestr("word/_rels/document.xml.rels", doc_rels)
+        z.writestr("docProps/core.xml", core)
+    os.replace(tmp, path)
+
+
+def write_texts(job):
+    """Skriver transkripsjon.txt, .srt og .docx i jobbmappen fra transcript.json,
+    med talernavnene brukeren har gitt (names.json)."""
+    tpath = os.path.join(job, "transcript.json")
+    with open(tpath, encoding="utf-8") as f:
+        data = json.load(f)
+    try:
+        with open(os.path.join(job, "names.json"), encoding="utf-8") as f:
+            names = json.load(f)
+        if not isinstance(names, dict):
+            names = {}
+    except Exception:
+        names = {}
+    who = lambda sp: (str(names.get(sp) or "").strip() or sp)
+    lines = data.get("lines") or []
+    base = os.path.join(job, "transkripsjon")
+    with open(base + ".txt", "w", encoding="utf-8") as f:
+        for ln in lines:
+            f.write("[%s] %s: %s\n" % (fmt_ts(ln["s"]), who(ln["sp"]), ln["t"]))
+    with open(base + ".srt", "w", encoding="utf-8") as f:
+        for i, ln in enumerate(lines, 1):
+            f.write("%d\n%s --> %s\n%s: %s\n\n" % (i, fmt_ts(ln["s"], True), fmt_ts(ln["e"], True), who(ln["sp"]), ln["t"]))
+    # Tittel fra originalnavnet i meta.json; på Mac peker data["video"] ofte til kopien kilde.mp4.
+    try:
+        with open(os.path.join(job, "meta.json"), encoding="utf-8") as f:
+            orig = json.load(f).get("name") or ""
+    except Exception:
+        orig = ""
+    orig = orig or os.path.basename(str(data.get("video") or "Transkripsjon"))
+    title = os.path.splitext(re.split(r"[\\/]", orig)[-1])[0]
+    write_docx(base + ".docx", data, lines, who, title, os.path.getmtime(tpath))
+
+
+def cmd_export(a):
+    write_texts(a.job)
+    print("ok")
+
+
 def cmd_transcribe(a):
     job = a.job
     st = Status(os.path.join(job, "status.json"))
@@ -741,14 +891,8 @@ def cmd_transcribe(a):
                 "lines": lines, "diarization_error": diar_error}
         write_json(os.path.join(job, "transcript.json"), data)
 
-        base = os.path.join(job, "transkripsjon")
         try:
-            with open(base + ".txt", "w", encoding="utf-8") as f:
-                for ln in lines:
-                    f.write("[%s] %s: %s\n" % (fmt_ts(ln["s"]), ln["sp"], ln["t"]))
-            with open(base + ".srt", "w", encoding="utf-8") as f:
-                for i, ln in enumerate(lines, 1):
-                    f.write("%d\n%s --> %s\n%s: %s\n\n" % (i, fmt_ts(ln["s"], True), fmt_ts(ln["e"], True), ln["sp"], ln["t"]))
+            write_texts(job)
         except Exception as e:
             print("Kunne ikke lagre tekstfiler:", e, file=sys.stderr)
         try:
@@ -913,8 +1057,9 @@ if __name__ == "__main__":
     pr = sub.add_parser("proxy")
     pr.add_argument("--video", required=True); pr.add_argument("--dir", required=True)
     pr.add_argument("--seg", type=int, default=120)
+    ex = sub.add_parser("export"); ex.add_argument("--job", required=True)
     a = ap.parse_args(argv)
-    {"check": cmd_check, "transcribe": cmd_transcribe, "batch": cmd_batch, "proxy": cmd_proxy}[a.cmd](a)
+    {"check": cmd_check, "transcribe": cmd_transcribe, "batch": cmd_batch, "proxy": cmd_proxy, "export": cmd_export}[a.cmd](a)
 </script>
 
 <script type="text/plain" id="setupSh">
@@ -1200,6 +1345,10 @@ async function loadSettings() {
 }
 const saveSettings = () => writeJSON(`${BASE}/settings.json`, settings);
 const stemOf = (p) => baseName(p).replace(/\.[^.]+$/, "");
+const dirOf = (p) => String(p).replace(/[\\/][^\\/]*$/, "") || SEP;
+// Resultatmappe for en ny video: en undermappe med videonavnet i mappen der videoen ligger,
+// eller i den valgte resultatmappen hvis brukeren har slått av «sammen med videoen».
+const outDirFor = (p) => J(settings.same ? dirOf(p) : settings.outDir, stemOf(p));
 const extOf = (p) => { const m = baseName(p).match(/\.[^.]+$/); return m ? m[0] : ".mp4"; };
 
 let onSettings = false, settingsPrev = null;
@@ -1212,7 +1361,7 @@ function renderSettings() {
   $("backBtn").hidden = false;
   $("backBtn").onclick = () => { const prev = settingsPrev; settingsPrev = null; if (prev && jobs.some((x) => x.id === prev)) openJob(prev); else renderNew(); };
   $("title").textContent = "Innstillinger";
-  ["search", "copyBtn", "finderBtn", "outBtn", "delBtn"].forEach((id) => ($(id).hidden = true));
+  ["search", "copyBtn", "finderBtn", "outBtn", "refreshBtn", "delBtn"].forEach((id) => ($(id).hidden = true));
   $("clipbar").hidden = true;
   $("body").innerHTML = `
     <div style="max-width:720px;margin:12px auto">
@@ -1224,14 +1373,14 @@ function renderSettings() {
       </div>
       <label class="setrow" style="grid-template-columns:auto 1fr;align-items:center;cursor:pointer">
         <input type="checkbox" id="sameIn" ${settings.same ? "checked" : ""} style="min-height:20px;width:20px">
-        <span><b>Lagre transkripsjoner og klipp i samme mappe</b><br><span class="muted">Hver video får sin egen undermappe med tekst, undertekster og klipp.</span></span>
+        <span><b>Lagre transkripsjoner og klipp sammen med videoen</b><br><span class="muted">Hver video får en undermappe med samme navn i mappen der videoen ligger, med tekst, undertekster, Word-dokument og klipp.</span></span>
       </label>
       <div class="setrow" ${settings.same ? "hidden" : ""}>
         <b>Mappe for transkripsjoner og klipp</b>
         <span class="p">${esc(settings.outDir)}</span>
         <div class="btns"><button data-set="outDir">Endre mappe</button><button data-open="${esc(settings.outDir)}">Åpne i ${WIN ? "Utforsker" : "Finder"}</button></div>
       </div>
-      <p class="muted">Resultatet for en video havner i <span class="mono">${esc(J(settings.outDir, "videonavn"))}</span>.</p>
+      <p class="muted">Resultatet for en video havner i <span class="mono">${esc(settings.same ? J("mappen der videoen ligger", "videonavn") : J(settings.outDir, "videonavn"))}</span>.</p>
       <div class="setrow">
         <b>Egne språkmodeller</b>
         <span class="muted">Valgfritt. Skriv én linje per språk: språkkode = Hugging Face-modell. Modellen prøves først, og standardmodellen brukes hvis den feiler. Se <a href="#" id="helpModels">Hjelp</a> for hvor du finner modeller.</span>
@@ -1282,7 +1431,8 @@ function helpHtml() {
       <li>Vil du bare klippe, trykk <b>Åpne i spilleren uten transkribering</b>. Du kan transkribere senere med <b>Transkriber denne videoen</b>.</li>
       <li>Når teksten er ferdig, kan du gi talerne navn i feltene over teksten. Bruk <b>Søk i teksten</b> og <b>Kopier tekst</b> etter behov.</li>
     </ol>
-    <p>Teksten lagres også automatisk i resultatmappen som <code>.txt</code> og som undertekstfil <code>.srt</code>. Trykk <b>Resultatmappe</b> for å åpne den i ${fm}.</p>
+    <p>Teksten lagres også automatisk i resultatmappen som <code>.txt</code>, som undertekstfil <code>.srt</code> og som Word-dokument <code>.docx</code>. Resultatmappen er en undermappe med videonavnet, i samme mappe som videoen ligger. Trykk <b>Resultatmappe</b> for å åpne den i ${fm}.</p>
+    <p>Har du gitt talerne navn, trykker du <b>Oppdater tekstfiler</b>. Da skrives alle tre filene på nytt med navnene i stedet for «Taler 1», «Taler 2». Er Word-dokumentet åpent, lukker du det først.</p>
 
     <h3 id="h-clips">Lage klipp</h3>
     <p>Marker klipp på en av tre måter. Du kan blande dem.</p>
@@ -1487,7 +1637,7 @@ function renderNew(msg) {
   stopPlayer();
   cur = null; tr = null; renderLib();
   $("title").textContent = "Ny video";
-  ["search", "copyBtn", "finderBtn", "outBtn", "delBtn"].forEach((id) => ($(id).hidden = true));
+  ["search", "copyBtn", "finderBtn", "outBtn", "refreshBtn", "delBtn"].forEach((id) => ($(id).hidden = true));
   $("clipbar").hidden = true;
   $("body").innerHTML = `
     <div class="drop" id="drop">
@@ -1544,19 +1694,51 @@ function showAccessHelp(p) {
   $("privBtn").onclick = () => sh(`/usr/bin/open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"`);
 }
 
-async function exportTexts(j) {
-  if (j.exported) return;
+/* Kopierer tekstfilene fra jobbmappen til resultatmappen. Returnerer navnene på filer som ikke kunne skrives
+   (for eksempel fordi Word-dokumentet er åpent i Word på Windows). force kopierer på nytt selv om det er gjort før. */
+async function exportTexts(j, force = false) {
+  if (j.exported && !force) return [];
   const dir = `${BASE}/jobs/${j.id}`;
   const od = j.outDir || J(settings.outDir, stemOf(j.video));
   await D.fs.mkdir(od, { recursive: true }).catch(() => {});
   const base = J(od, stemOf(j.video));
-  for (const [from, to] of [[`${dir}/transkripsjon.txt`, `${base}.transkripsjon.txt`], [`${dir}/transkripsjon.srt`, `${base}.srt`]]) {
+  const failed = [];
+  const files = [
+    [`${dir}/transkripsjon.txt`, `${base}.transkripsjon.txt`],
+    [`${dir}/transkripsjon.srt`, `${base}.srt`],
+    [`${dir}/transkripsjon.docx`, `${base}.docx`],
+  ];
+  for (const [from, to] of files) {
     if (!(await D.fs.exists(from))) continue;
-    await D.fs.copyFile(from, to).catch(() => sh(`/bin/cp ${q(from)} ${q(to)} 2>/dev/null; true`));
+    let ok = await D.fs.copyFile(from, to).then(() => true, () => false);
+    if (!ok && !WIN) ok = (await sh(`/bin/cp ${q(from)} ${q(to)} 2>&1`)).code === 0;
+    if (!ok) failed.push(baseName(to));
   }
   j.exported = true;
   const meta = await readJSON(`${dir}/meta.json`, {});
   await writeJSON(`${dir}/meta.json`, { ...meta, exported: true });
+  return failed;
+}
+
+/* «Oppdater tekstfiler»: skriver TXT, SRT og DOCX på nytt med talernavnene og kopierer dem til resultatmappen. */
+async function refreshTexts() {
+  const j = jobs.find((x) => x.id === cur);
+  if (!j || !tr || tr.videoOnly) return;
+  const b = $("refreshBtn");
+  b.disabled = true; b.textContent = "Oppdaterer ...";
+  try {
+    await D.fs.writeFile(WORKER, $("workerPy").textContent.replace(/^\n/, ""), "utf8");
+    const dir = `${BASE}/jobs/${j.id}`;
+    const cmd = WIN ? `set PYTHONUTF8=1&& "${PY}" "${WORKER}" export --job "${dir}"` : `${q(PY)} ${q(WORKER)} export --job ${q(dir)}`;
+    const r = await sh(`${cmd} 2>&1`, 120000);
+    if (r.code !== 0) throw new Error(r.out.split("\n").filter(Boolean).pop() || "ukjent feil");
+    const failed = await exportTexts(j, true);
+    if (failed.length) alertBox(`Kunne ikke oppdatere ${failed.join(", ")}. Lukk filen hvis den er åpen (for eksempel i Word), og prøv igjen.`);
+    else b.textContent = "Oppdatert";
+  } catch (e) {
+    alertBox("Klarte ikke å oppdatere tekstfilene: " + e.message);
+  }
+  setTimeout(() => { b.disabled = false; b.textContent = "Oppdater tekstfiler"; }, 2500);
 }
 
 async function startTranscribe(videoOnly = false) {
@@ -1591,7 +1773,7 @@ async function startTranscribe(videoOnly = false) {
       $("newErr").textContent = "Kunne ikke lese videoen: " + c.out; return;
     }
   }
-  const outDir = J(settings.outDir, stemOf(p));
+  const outDir = outDirFor(p);
   await D.fs.mkdir(outDir, { recursive: true }).catch(() => {});
   const meta = { id, video: p, src, outDir, name: baseName(p), size: st.size, lang, speakers, created: Date.now(), diarize: !skipDiar, videoOnly };
   await writeJSON(`${dir}/meta.json`, meta);
@@ -1703,6 +1885,7 @@ async function openJob(id) {
   $("title").textContent = j.name;
   $("finderBtn").hidden = false;
   $("outBtn").hidden = false;
+  $("refreshBtn").hidden = true;
   $("outBtn").onclick = () => D.shell.openPath(j.outDir || J(settings.outDir, stemOf(j.video))).catch(() => {});
   armDelete(j);
   const st = await readJSON(`${BASE}/jobs/${id}/status.json`, {});
@@ -1767,7 +1950,7 @@ async function showTranscript(j) {
   const stj = await readJSON(`${dir}/status.json`, {});
   if (!tr && (j.videoOnly || stj.videoOnly)) tr = { lines: [], speakers: [], duration: j.duration || 0, videoOnly: true };
   if (!tr) return showProgress(j);
-  $("search").hidden = $("copyBtn").hidden = !!tr.videoOnly;
+  $("search").hidden = $("copyBtn").hidden = $("refreshBtn").hidden = !!tr.videoOnly;
   $("search").value = "";
   $("clipbar").hidden = false;
   $("clipErr").textContent = "";
@@ -2157,6 +2340,7 @@ $("checkBtn").onclick = () => install(true);
 $("skipBtn").onclick = () => { skipDiar = true; enterApp(); };
 $("newBtn").onclick = () => { clearInterval(poll); renderNew(); };
 $("settingsBtn").onclick = renderSettings;
+$("refreshBtn").onclick = refreshTexts;
 $("helpBtn").onclick = () => ($("helpPanel").hidden ? openHelp() : closeHelp());
 $("helpClose").onclick = closeHelp;
 document.addEventListener("click", (e) => {
