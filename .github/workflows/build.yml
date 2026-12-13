@@ -97,4 +97,5 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: out/*
           draft: false
-          prerelease: true
+          prerelease: false
+          make_latest: true

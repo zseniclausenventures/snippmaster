@@ -208,6 +208,7 @@ kbd{font:11px "IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;bo
       <button id="copyBtn" hidden>Kopier tekst</button>
       <button id="finderBtn" hidden>Vis original</button>
       <button id="outBtn" hidden>Resultatmappe</button>
+      <button id="refreshBtn" hidden title="Skriver tekst, undertekster og Word-dokument på nytt i resultatmappen, med talernavnene du har gitt.">Oppdater tekstfiler</button>
       <button id="delBtn" hidden title="Sletter jobben fra listen. Klipp og tekstfiler i resultatmappen beholdes.">Slett</button>
     </div>
     <div class="body" id="body"></div>
@@ -228,7 +229,7 @@ kbd{font:11px "IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;bo
           </select>
         </label>
         <label style="cursor:pointer"><input type="checkbox" id="boostIn" checked style="min-height:18px;width:18px"> Løft svak tale</label>
-        <label title="Fjerner jevn bakgrunnsstøy (sus, vifter, trafikk) i klippene. Kan gjøre stemmen litt metallisk på Kraftig. Originalvideoen endres aldri.">Støyfilter
+        <label title="Fjerner jevn bakgrunnsstøy (sus, vifter, trafikk) i klippene. Kan gjøre stemmen litt metallisk på Kraftig. Originalfilen endres aldri.">Støyfilter
           <select id="denoiseIn">
             <option value="off">Av</option>
             <option value="light">Lett</option>
@@ -250,7 +251,7 @@ kbd{font:11px "IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;bo
 
 <div class="modal" id="browser" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="brTitle">
-    <header><b id="brTitle">Velg video</b><button id="brUp">Opp et nivå</button></header>
+    <header><b id="brTitle">Velg video eller lydfil</b><button id="brUp">Opp et nivå</button></header>
     <div class="crumb mono" id="brPath"></div>
     <div class="quick" id="brQuick"></div>
     <div class="flist" id="brList"></div>
@@ -438,6 +439,41 @@ def probe_duration(path):
         return float(json.loads(r.stdout)["format"]["duration"])
     except Exception:
         return 0.0
+
+
+def has_video(path):
+    """True hvis filen har et ekte bildespor. Omslagsbilder i lydfiler (attached_pic) teller ikke."""
+    r = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "v", "-show_entries", "stream=index:stream_disposition=attached_pic",
+                        "-of", "json", path], capture_output=True, text=True)
+    try:
+        streams = json.loads(r.stdout).get("streams") or []
+    except Exception:
+        return True
+    return any(not (st.get("disposition") or {}).get("attached_pic") for st in streams)
+
+
+def layer_mix(path, af=""):
+    """Lagdelte opptak (QTA fra Taleopptak på iPhone) har ett lydspor per lag. For lydfiler med flere spor
+    returneres ffmpeg-argumenter som mikser alle lagene til ett spor, med filteret af etterpå.
+    Returnerer None for vanlige filer (ett lydspor, eller video), som da behandles som før."""
+    if has_video(path):
+        return None
+    r = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", path],
+                       capture_output=True, text=True)
+    n = len([x for x in r.stdout.split() if x.strip()])
+    if n < 2:
+        return None
+    graph = "".join("[0:a:%d]" % i for i in range(n)) + \
+        "amix=inputs=%d:duration=longest:normalize=0,alimiter=limit=0.95" % n + ("," + af if af else "") + "[mix]"
+    return ["-filter_complex", graph, "-map", "[mix]"]
+
+
+AAC = ["-c:a", "aac", "-b:a", "256k"]
+OPUS = ["-c:a", "libopus", "-b:a", "192k"]
+# Koding for klipp fra lydfiler, valgt etter filtypen klippet får (samme som originalen).
+AUDIO_ENC = {".mp3": ["-c:a", "libmp3lame", "-b:a", "320k"], ".m4a": AAC, ".aac": AAC, ".caf": ["-c:a", "alac"],
+             ".wav": ["-c:a", "pcm_s16le"], ".flac": ["-c:a", "flac"], ".aif": ["-c:a", "pcm_s16be"], ".aiff": ["-c:a", "pcm_s16be"],
+             ".ogg": OPUS, ".oga": OPUS, ".opus": OPUS, ".wma": ["-c:a", "wmav2", "-b:a", "192k"]}
 
 
 def cmd_check(a):
@@ -644,6 +680,155 @@ def transcribe_ct2(wav, lang, st, duration):
     raise RuntimeError("Ingen Whisper-modell virket: %s" % last)
 
 
+LANG_NAMES = {"no": "norsk", "en": "engelsk", "hu": "ungarsk"}
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
+
+
+def _x(s):
+    """Tekst trygg for Word-XML: escape spesialtegn og fjern kontrolltegn Word ikke tåler."""
+    s = _XML_BAD.sub("", str(s))
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def _run(text, bold=False, color=None, size=None):
+    props = ""
+    if bold:
+        props += "<w:b/>"
+    if color:
+        props += '<w:color w:val="%s"/>' % color
+    if size:
+        props += '<w:sz w:val="%d"/><w:szCs w:val="%d"/>' % (size, size)
+    rpr = "<w:rPr>%s</w:rPr>" % props if props else ""
+    return '<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>' % (rpr, _x(text))
+
+
+def _para(runs, style=None):
+    ppr = '<w:pPr><w:pStyle w:val="%s"/></w:pPr>' % style if style else ""
+    return "<w:p>%s%s</w:p>" % (ppr, "".join(runs))
+
+
+def docx_paragraphs(lines, who, max_span=60.0):
+    """Slår sammen påfølgende linjer fra samme taler til ett avsnitt, så dokumentet leses som en samtale.
+    Et nytt avsnitt startes likevel etter max_span sekunder, så tidsstemplene ikke blir for glisne."""
+    out = []
+    for ln in lines:
+        sp, t = who(ln["sp"]), str(ln.get("t", "")).strip()
+        if not t:
+            continue
+        if out and out[-1]["sp"] == sp and ln["s"] - out[-1]["s"] < max_span:
+            out[-1]["t"] += " " + t
+        else:
+            out.append({"s": ln["s"], "sp": sp, "t": t})
+    return out
+
+
+def write_docx(path, data, lines, who, title, when):
+    """Lager et Word-dokument (.docx) med standardbiblioteket alene, så ingen ny pakke trengs."""
+    import zipfile
+    W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    lang = data.get("lang") or ""
+    meta = ["Transkribert " + time.strftime("%d.%m.%Y", time.localtime(when))]
+    if lang:
+        meta.append("Språk: " + LANG_NAMES.get(lang, lang))
+    if data.get("duration"):
+        meta.append("Varighet: " + fmt_ts(float(data["duration"])))
+    if data.get("model"):
+        meta.append("Modell: " + str(data["model"]))
+    speakers = []
+    for ln in lines:
+        n = who(ln["sp"])
+        if n not in speakers:
+            speakers.append(n)
+    body = [_para([_run(title)], "Title"), _para([_run(" · ".join(meta), color="666666", size=20)])]
+    if speakers:
+        body.append(_para([_run("Talere: ", bold=True, size=20), _run(", ".join(speakers), size=20)]))
+    body.append(_para([]))
+    for p in docx_paragraphs(lines, who):
+        body.append(_para([_run("[%s] " % fmt_ts(p["s"]), color="808080"), _run(p["sp"] + ": ", bold=True), _run(p["t"])]))
+    document = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document %s><w:body>%s'
+                '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1418" w:right="1418" w:bottom="1418" '
+                'w:left="1418" w:header="709" w:footer="709" w:gutter="0"/></w:sectPr></w:body></w:document>') % (W, "".join(body))
+    styles = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:styles %s>'
+              '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/>'
+              '<w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="nb-NO"/></w:rPr></w:rPrDefault>'
+              '<w:pPrDefault><w:pPr><w:spacing w:after="140" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>'
+              '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>'
+              '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'
+              '<w:qFormat/><w:pPr><w:spacing w:after="80"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/><w:szCs w:val="36"/></w:rPr></w:style>'
+              '</w:styles>') % W
+    ctypes = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+              '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+              '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+              '<Default Extension="xml" ContentType="application/xml"/>'
+              '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+              '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+              '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
+              '</Types>')
+    rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
+            '</Relationships>')
+    doc_rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+                '</Relationships>')
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
+    core = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" '
+            'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+            '<dc:title>%s</dc:title><dc:creator>Snippmaster</dc:creator>'
+            '<dcterms:created xsi:type="dcterms:W3CDTF">%s</dcterms:created></cp:coreProperties>') % (_x(title), stamp)
+    tmp = path + ".tmp"
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", ctypes)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("word/document.xml", document)
+        z.writestr("word/styles.xml", styles)
+        z.writestr("word/_rels/document.xml.rels", doc_rels)
+        z.writestr("docProps/core.xml", core)
+    os.replace(tmp, path)
+
+
+def write_texts(job):
+    """Skriver transkripsjon.txt, .srt og .docx i jobbmappen fra transcript.json,
+    med talernavnene brukeren har gitt (names.json)."""
+    tpath = os.path.join(job, "transcript.json")
+    with open(tpath, encoding="utf-8") as f:
+        data = json.load(f)
+    try:
+        with open(os.path.join(job, "names.json"), encoding="utf-8") as f:
+            names = json.load(f)
+        if not isinstance(names, dict):
+            names = {}
+    except Exception:
+        names = {}
+    who = lambda sp: (str(names.get(sp) or "").strip() or sp)
+    lines = data.get("lines") or []
+    base = os.path.join(job, "transkripsjon")
+    with open(base + ".txt", "w", encoding="utf-8") as f:
+        for ln in lines:
+            f.write("[%s] %s: %s\n" % (fmt_ts(ln["s"]), who(ln["sp"]), ln["t"]))
+    with open(base + ".srt", "w", encoding="utf-8") as f:
+        for i, ln in enumerate(lines, 1):
+            f.write("%d\n%s --> %s\n%s: %s\n\n" % (i, fmt_ts(ln["s"], True), fmt_ts(ln["e"], True), who(ln["sp"]), ln["t"]))
+    # Tittel fra originalnavnet i meta.json; på Mac peker data["video"] ofte til kopien kilde.mp4.
+    try:
+        with open(os.path.join(job, "meta.json"), encoding="utf-8") as f:
+            orig = json.load(f).get("name") or ""
+    except Exception:
+        orig = ""
+    orig = orig or os.path.basename(str(data.get("video") or "Transkripsjon"))
+    title = os.path.splitext(re.split(r"[\\/]", orig)[-1])[0]
+    write_docx(base + ".docx", data, lines, who, title, os.path.getmtime(tpath))
+
+
+def cmd_export(a):
+    write_texts(a.job)
+    print("ok")
+
+
 def cmd_transcribe(a):
     job = a.job
     st = Status(os.path.join(job, "status.json"))
@@ -653,7 +838,9 @@ def cmd_transcribe(a):
         duration = probe_duration(a.video)
         st.set(duration=duration)
         # Lyden jevnes ut før Whisper hører den, så svak tale blir tydeligere for modellen.
-        subprocess.run([FFMPEG, "-y", "-v", "error", "-i", a.video, "-vn", "-af", BOOST_AF, "-ac", "1", "-ar", "16000",
+        mix = layer_mix(a.video, BOOST_AF)
+        filt = mix if mix else ["-vn", "-af", BOOST_AF]
+        subprocess.run([FFMPEG, "-y", "-v", "error", "-i", a.video] + filt + ["-ac", "1", "-ar", "16000",
                         "-c:a", "pcm_s16le", wav], check=True)
 
         if IS_WIN:
@@ -741,14 +928,8 @@ def cmd_transcribe(a):
                 "lines": lines, "diarization_error": diar_error}
         write_json(os.path.join(job, "transcript.json"), data)
 
-        base = os.path.join(job, "transkripsjon")
         try:
-            with open(base + ".txt", "w", encoding="utf-8") as f:
-                for ln in lines:
-                    f.write("[%s] %s: %s\n" % (fmt_ts(ln["s"]), ln["sp"], ln["t"]))
-            with open(base + ".srt", "w", encoding="utf-8") as f:
-                for i, ln in enumerate(lines, 1):
-                    f.write("%d\n%s --> %s\n%s: %s\n\n" % (i, fmt_ts(ln["s"], True), fmt_ts(ln["e"], True), ln["sp"], ln["t"]))
+            write_texts(job)
         except Exception as e:
             print("Kunne ikke lagre tekstfiler:", e, file=sys.stderr)
         try:
@@ -765,10 +946,25 @@ def do_clip(video, out, start, end, mode, on_progress, boost=False, denoise="off
     """Lager ett klipp. Returnerer (ok, feilmelding)."""
     length = end - start
     ext = os.path.splitext(out)[1].lower()
-    maps = ["-map", "0:v:0?", "-map", "0:a?"]
-    extra = ["-movflags", "+faststart"] if ext in (".mp4", ".mov", ".m4v") else []
-    acodec = ["-c:a", "libopus", "-b:a", "192k"] if ext == ".webm" else ["-c:a", "aac", "-b:a", "256k"]
+    extra = ["-movflags", "+faststart"] if ext in (".mp4", ".mov", ".m4v", ".m4a") else []
     af = clip_audio_filter(boost, denoise)
+    if not has_video(video):
+        # Lydfil: bare lydsporet (omslagsbilde droppes), kodet i samme format som originalen.
+        maps = ["-map", "0:a:0"]
+        acodec = AUDIO_ENC.get(ext, AAC)
+        mix = layer_mix(video, af)
+        if mix:
+            # Lagdelt opptak: alle lagene mikses til ett spor (kan ikke kopieres).
+            return _run_clip(video, out, start, length, [], [mix + acodec], extra, on_progress)
+        if af or ext == ".flac":
+            # FLAC kodes alltid på nytt (tapsfritt): kopiert FLAC beholder lengden fra originalens filhode.
+            variants = [(["-af", af] if af else []) + acodec]
+        else:
+            variants = [["-c:a", "copy"], acodec]
+        variants = [o + (["-avoid_negative_ts", "make_zero"] if mode == "copy" else []) for o in variants]
+        return _run_clip(video, out, start, length, maps, variants, extra, on_progress)
+    maps = ["-map", "0:v:0?", "-map", "0:a?"]
+    acodec = ["-c:a", "libopus", "-b:a", "192k"] if ext == ".webm" else ["-c:a", "aac", "-b:a", "256k"]
     boosted = ["-af", af] + acodec
     if mode == "copy":
         if af:
@@ -786,6 +982,11 @@ def do_clip(video, out, start, end, mode, on_progress, boost=False, denoise="off
         else:
             v = ["-c:v", "libx264", "-crf", "16", "-preset", "veryfast"]
         variants = [v + boosted] if af else [v + ["-c:a", "copy"], v + ["-c:a", "aac", "-b:a", "320k"]]
+    return _run_clip(video, out, start, length, maps, variants, extra, on_progress)
+
+
+def _run_clip(video, out, start, length, maps, variants, extra, on_progress):
+    """Prøver kodevalgene etter tur til ett lykkes. Returnerer (ok, feilmelding)."""
     err = ""
     for opts in variants:
         cmd = [FFMPEG, "-y", "-v", "error", "-ss", "%.3f" % start, "-i", video, "-t", "%.3f" % length] + maps + opts + extra + \
@@ -852,6 +1053,7 @@ def cmd_proxy(a):
     for f in glob.glob(os.path.join(a.dir, "seg_*.mp4")):
         os.remove(f)
     duration = probe_duration(a.video)
+    audio_only = not has_video(a.video)
     if sys.platform == "darwin":
         encs = [["-c:v", "h264_videotoolbox", "-b:v", "900k"], ["-c:v", "libx264", "-preset", "veryfast", "-crf", "30"]]
     elif IS_WIN:
@@ -860,9 +1062,15 @@ def cmd_proxy(a):
         encs = [["-c:v", "libx264", "-preset", "veryfast", "-crf", "30"]]
     scale = "scale='trunc(min(1,640/max(iw,ih))*iw/2)*2':'trunc(min(1,640/max(iw,ih))*ih/2)*2',format=yuv420p"
     err = ""
+    mix = layer_mix(a.video) if audio_only else None
+    if audio_only:
+        # Lydfil: forhåndsvisningen er bare lyd (AAC i MP4), som spilleren kan spille uten bilde.
+        encs = [["-vn"]]
     for enc in encs:
-        cmd = [FFMPEG, "-y", "-v", "error", "-i", a.video, "-map", "0:v:0", "-map", "0:a:0?", "-vf", scale] + enc + \
-              ["-force_key_frames", "expr:gte(t,n_forced*%d)" % a.seg, "-c:a", "aac", "-b:a", "96k", "-ac", "2",
+        vpart = (mix or ["-map", "0:a:0"]) + enc if audio_only else \
+            ["-map", "0:v:0", "-map", "0:a:0?", "-vf", scale] + enc + ["-force_key_frames", "expr:gte(t,n_forced*%d)" % a.seg]
+        cmd = [FFMPEG, "-y", "-v", "error", "-i", a.video] + vpart + \
+              ["-c:a", "aac", "-b:a", "96k", "-ac", "2",
                "-f", "segment", "-segment_time", str(a.seg), "-reset_timestamps", "1",
                "-segment_format_options", "movflags=+faststart", "-progress", "pipe:1", "-nostats",
                os.path.join(a.dir, "seg_%03d.mp4")]
@@ -880,7 +1088,7 @@ def cmd_proxy(a):
         err = p.stderr.read()
         if p.wait() == 0:
             break
-        print("Forhåndsvisning feilet med", enc[1], "-", err.strip()[-300:], file=sys.stderr, flush=True)
+        print("Forhåndsvisning feilet med", enc[1] if len(enc) > 1 else enc[0], "-", err.strip()[-300:], file=sys.stderr, flush=True)
         for f in glob.glob(os.path.join(a.dir, "seg_*.mp4")):
             os.remove(f)
     files = sorted(glob.glob(os.path.join(a.dir, "seg_*.mp4")))
@@ -913,8 +1121,9 @@ if __name__ == "__main__":
     pr = sub.add_parser("proxy")
     pr.add_argument("--video", required=True); pr.add_argument("--dir", required=True)
     pr.add_argument("--seg", type=int, default=120)
+    ex = sub.add_parser("export"); ex.add_argument("--job", required=True)
     a = ap.parse_args(argv)
-    {"check": cmd_check, "transcribe": cmd_transcribe, "batch": cmd_batch, "proxy": cmd_proxy}[a.cmd](a)
+    {"check": cmd_check, "transcribe": cmd_transcribe, "batch": cmd_batch, "proxy": cmd_proxy, "export": cmd_export}[a.cmd](a)
 </script>
 
 <script type="text/plain" id="setupSh">
@@ -1185,11 +1394,15 @@ function renderLib() {
     const s = j.status || {};
     const state = s.videoOnly ? "Kun video, ikke transkribert" : s.done ? LANGS[j.lang] : s.stage === "error" ? "Feil" : (STAGES[s.stage] || "Venter") + " ...";
     return `<button class="item${j.id === cur ? " on" : ""}" data-id="${esc(j.id)}"><b>${esc(j.name)}</b><span>${esc(state)}</span></button>`;
-  }).join("") || `<p class="muted" style="margin:4px">Ingen videoer ennå.</p>`;
+  }).join("") || `<p class="muted" style="margin:4px">Ingen filer ennå.</p>`;
 }
 
 /* ---------- innstillinger: arbeidsmappe og utmappe ---------- */
 const VIDEO_EXT = /\.(mov|mp4|m4v|mkv|avi|webm|mts|m2ts|mxf|wmv|mpg|mpeg|3gp)$/i;
+// Vanlige lydformater. Lydfiler transkriberes og klippes som video, men spilleren viser ikke bilde.
+const AUDIO_EXT = /\.(mp3|m4a|wav|aac|flac|ogg|oga|opus|wma|aif|aiff|amr|caf|qta)$/i;
+const MEDIA_EXT = { test: (n) => VIDEO_EXT.test(n) || AUDIO_EXT.test(n) };
+const isAudio = (p) => AUDIO_EXT.test(String(p));
 let settings = { inDir: "", outDir: "", same: true };
 const defaultDir = () => WIN ? `${HOME}\\Videos\\Snippmaster` : `${HOME}/Movies/Snippmaster`;
 async function loadSettings() {
@@ -1200,6 +1413,10 @@ async function loadSettings() {
 }
 const saveSettings = () => writeJSON(`${BASE}/settings.json`, settings);
 const stemOf = (p) => baseName(p).replace(/\.[^.]+$/, "");
+const dirOf = (p) => String(p).replace(/[\\/][^\\/]*$/, "") || SEP;
+// Resultatmappe for en ny video: en undermappe med videonavnet i mappen der videoen ligger,
+// eller i den valgte resultatmappen hvis brukeren har slått av «sammen med videoen».
+const outDirFor = (p) => J(settings.same ? dirOf(p) : settings.outDir, stemOf(p));
 const extOf = (p) => { const m = baseName(p).match(/\.[^.]+$/); return m ? m[0] : ".mp4"; };
 
 let onSettings = false, settingsPrev = null;
@@ -1212,26 +1429,26 @@ function renderSettings() {
   $("backBtn").hidden = false;
   $("backBtn").onclick = () => { const prev = settingsPrev; settingsPrev = null; if (prev && jobs.some((x) => x.id === prev)) openJob(prev); else renderNew(); };
   $("title").textContent = "Innstillinger";
-  ["search", "copyBtn", "finderBtn", "outBtn", "delBtn"].forEach((id) => ($(id).hidden = true));
+  ["search", "copyBtn", "finderBtn", "outBtn", "refreshBtn", "delBtn"].forEach((id) => ($(id).hidden = true));
   $("clipbar").hidden = true;
   $("body").innerHTML = `
     <div style="max-width:720px;margin:12px auto">
       <div class="setrow">
-        <b>Arbeidsmappe for videoer</b>
-        <span class="muted">Legg videoene her, så dukker de opp under «Ny video» og kan velges med ett klikk.</span>
+        <b>Arbeidsmappe for video og lyd</b>
+        <span class="muted">Legg video- og lydfilene her, så dukker de opp under «Ny video» og kan velges med ett klikk.</span>
         <span class="p">${esc(settings.inDir)}</span>
         <div class="btns"><button data-set="inDir">Endre mappe</button><button data-open="${esc(settings.inDir)}">Åpne i ${WIN ? "Utforsker" : "Finder"}</button></div>
       </div>
       <label class="setrow" style="grid-template-columns:auto 1fr;align-items:center;cursor:pointer">
         <input type="checkbox" id="sameIn" ${settings.same ? "checked" : ""} style="min-height:20px;width:20px">
-        <span><b>Lagre transkripsjoner og klipp i samme mappe</b><br><span class="muted">Hver video får sin egen undermappe med tekst, undertekster og klipp.</span></span>
+        <span><b>Lagre transkripsjoner og klipp sammen med videoen</b><br><span class="muted">Hver video får en undermappe med samme navn i mappen der videoen ligger, med tekst, undertekster, Word-dokument og klipp.</span></span>
       </label>
       <div class="setrow" ${settings.same ? "hidden" : ""}>
         <b>Mappe for transkripsjoner og klipp</b>
         <span class="p">${esc(settings.outDir)}</span>
         <div class="btns"><button data-set="outDir">Endre mappe</button><button data-open="${esc(settings.outDir)}">Åpne i ${WIN ? "Utforsker" : "Finder"}</button></div>
       </div>
-      <p class="muted">Resultatet for en video havner i <span class="mono">${esc(J(settings.outDir, "videonavn"))}</span>.</p>
+      <p class="muted">Resultatet for en video havner i <span class="mono">${esc(settings.same ? J("mappen der videoen ligger", "videonavn") : J(settings.outDir, "videonavn"))}</span>.</p>
       <div class="setrow">
         <b>Egne språkmodeller</b>
         <span class="muted">Valgfritt. Skriv én linje per språk: språkkode = Hugging Face-modell. Modellen prøves først, og standardmodellen brukes hvis den feiler. Se <a href="#" id="helpModels">Hjelp</a> for hvor du finner modeller.</span>
@@ -1277,12 +1494,13 @@ function helpHtml() {
 
     <h3 id="h-start">Kom i gang</h3>
     <ol>
-      <li>Trykk <b>Ny video</b>. Dra en video inn i vinduet, eller trykk <b>Finn video ...</b>. Videoer på opptil 4 GB går fint.</li>
+      <li>Trykk <b>Ny video</b>. Dra en video eller lydfil inn i vinduet, eller trykk <b>Finn fil ...</b>. Filer på opptil 4 GB går fint. Lydformater som MP3, M4A, WAV, AAC, FLAC, OGG, Opus, WMA, AIFF og AMR virker også, og lagdelte taleopptak fra iPhone (QTA), der alle lagene mikses sammen.</li>
       <li>Velg språk og trykk <b>Start transkribering</b>. Du ser fremdrift og omtrentlig tid igjen. Du kan lukke appen mens den jobber, og du får varsel når den er ferdig.</li>
       <li>Vil du bare klippe, trykk <b>Åpne i spilleren uten transkribering</b>. Du kan transkribere senere med <b>Transkriber denne videoen</b>.</li>
       <li>Når teksten er ferdig, kan du gi talerne navn i feltene over teksten. Bruk <b>Søk i teksten</b> og <b>Kopier tekst</b> etter behov.</li>
     </ol>
-    <p>Teksten lagres også automatisk i resultatmappen som <code>.txt</code> og som undertekstfil <code>.srt</code>. Trykk <b>Resultatmappe</b> for å åpne den i ${fm}.</p>
+    <p>Teksten lagres også automatisk i resultatmappen som <code>.txt</code>, som undertekstfil <code>.srt</code> og som Word-dokument <code>.docx</code>. Resultatmappen er en undermappe med videonavnet, i samme mappe som videoen ligger. Trykk <b>Resultatmappe</b> for å åpne den i ${fm}.</p>
+    <p>Har du gitt talerne navn, trykker du <b>Oppdater tekstfiler</b>. Da skrives alle tre filene på nytt med navnene i stedet for «Taler 1», «Taler 2». Er Word-dokumentet åpent, lukker du det først.</p>
 
     <h3 id="h-clips">Lage klipp</h3>
     <p>Marker klipp på en av tre måter. Du kan blande dem.</p>
@@ -1294,7 +1512,7 @@ function helpHtml() {
     <pre>1:24-1:52 Innledning
 3:10-3:45
 1:02:03-1:04:30 Avslutning</pre>
-    <p>Trykk <b>Lag alle klipp</b>. Klippene får navn etter tidspunktet, for eksempel <code>video_01m24s-01m52s.mov</code>. Originalvideoen endres aldri.</p>
+    <p>Trykk <b>Lag alle klipp</b>. Klippene får navn etter tidspunktet, for eksempel <code>video_01m24s-01m52s.mov</code>. Klipp fra lydfiler får samme format som originalen (AMR og QTA blir M4A). Originalfilen endres aldri.</p>
     <table>
       <tr><td><b>Eksakt kutt</b></td><td>Kutter nøyaktig der du har markert. Bildet blir visuelt likt originalen.</td></tr>
       <tr><td><b>Tapsfri kopi</b></td><td>Raskest, og bildet endres ikke. Klippet kan starte et lite øyeblikk før markeringen.</td></tr>
@@ -1370,7 +1588,7 @@ function closeHelp() {
 let br = { mode: "file", dir: "", onPick: null };
 function openBrowser(mode, startDir, onPick) {
   br = { mode, dir: startDir, onPick };
-  $("brTitle").textContent = mode === "file" ? "Velg video" : "Velg mappe";
+  $("brTitle").textContent = mode === "file" ? "Velg video eller lydfil" : "Velg mappe";
   $("brPick").hidden = mode !== "folder";
   const places = WIN
     ? [["Arbeidsmappe", settings.inDir], ["Hjem", HOME], ["Videos", `${HOME}\\Videos`], ["Downloads", `${HOME}\\Downloads`], ["Desktop", `${HOME}\\Desktop`], ["Documents", `${HOME}\\Documents`]]
@@ -1401,7 +1619,7 @@ async function listDir(dir) {
     return;
   }
   const dirs = ents.filter((e) => e.isDirectory && !e.name.startsWith(".") && !/\.(app|photoslibrary|bundle)$/.test(e.name)).sort((a, b) => a.name.localeCompare(b.name, "nb"));
-  const files = br.mode === "file" ? ents.filter((e) => e.isFile && VIDEO_EXT.test(e.name)) : [];
+  const files = br.mode === "file" ? ents.filter((e) => e.isFile && MEDIA_EXT.test(e.name)) : [];
   const fileRows = [];
   for (const f of files) {
     const st = await D.fs.stat(J(dir, f.name)).catch(() => null);
@@ -1411,7 +1629,7 @@ async function listDir(dir) {
   $("brList").innerHTML =
     dirs.map((d) => `<button class="fi" data-dir="${esc(J(dir, d.name))}"><span>▸</span><span class="n">${esc(d.name)}</span><span class="m">mappe</span></button>`).join("") +
     fileRows.map((f) => `<button class="fi" data-file="${esc(J(dir, f.name))}" data-size="${f.size}"><span>▶</span><span class="n">${esc(f.name)}</span><span class="m">${fmtSize(f.size)} · ${new Date(f.t).toLocaleDateString("nb-NO")}</span></button>`).join("") ||
-    `<p class="muted" style="padding:8px">${br.mode === "file" ? "Ingen videoer eller mapper her." : "Ingen undermapper her."}</p>`;
+    `<p class="muted" style="padding:8px">${br.mode === "file" ? "Ingen video, lydfiler eller mapper her." : "Ingen undermapper her."}</p>`;
 }
 $("brList").addEventListener("click", (e) => {
   const d = e.target.closest("[data-dir]");
@@ -1468,7 +1686,7 @@ async function listWorkVideos(choose) {
   const ents = await D.fs.readdir(settings.inDir).catch(() => []);
   const rows = [];
   for (const e of ents) {
-    if (!e.isFile || !VIDEO_EXT.test(e.name)) continue;
+    if (!e.isFile || !MEDIA_EXT.test(e.name)) continue;
     const p = J(settings.inDir, e.name);
     const st = await D.fs.stat(p).catch(() => null);
     rows.push({ p, name: e.name, size: st?.size || 0, t: st?.mtimeMs || 0 });
@@ -1476,9 +1694,9 @@ async function listWorkVideos(choose) {
   rows.sort((a, b) => b.t - a.t);
   const done = new Set(jobs.map((j) => j.video));
   if (!$("vids")) return;
-  $("vids").innerHTML = `<h3>Videoer i arbeidsmappen (${esc(settings.inDir)})</h3>` + (rows.length
+  $("vids").innerHTML = `<h3>Video og lyd i arbeidsmappen (${esc(settings.inDir)})</h3>` + (rows.length
     ? rows.map((r) => `<button class="fi" data-pick="${esc(r.p)}" data-size="${r.size}"><span>▶</span><span class="n">${esc(r.name)}</span><span class="m">${done.has(r.p) ? "transkribert · " : ""}${fmtSize(r.size)}</span></button>`).join("")
-    : `<p class="muted">Tom. Legg videoer i mappen, så dukker de opp her. <button data-open="${esc(settings.inDir)}" style="min-height:32px;padding:4px 10px">Åpne mappen</button></p>`);
+    : `<p class="muted">Tom. Legg video- eller lydfiler i mappen, så dukker de opp her. <button data-open="${esc(settings.inDir)}" style="min-height:32px;padding:4px 10px">Åpne mappen</button></p>`);
   $("vids").onclick = (e) => { const b = e.target.closest("[data-pick]"); if (b) choose(b.dataset.pick, Number(b.dataset.size)); };
 }
 
@@ -1487,13 +1705,13 @@ function renderNew(msg) {
   stopPlayer();
   cur = null; tr = null; renderLib();
   $("title").textContent = "Ny video";
-  ["search", "copyBtn", "finderBtn", "outBtn", "delBtn"].forEach((id) => ($(id).hidden = true));
+  ["search", "copyBtn", "finderBtn", "outBtn", "refreshBtn", "delBtn"].forEach((id) => ($(id).hidden = true));
   $("clipbar").hidden = true;
   $("body").innerHTML = `
     <div class="drop" id="drop">
-      <p class="big">Dra en video hit</p>
-      <p>Opptil 4 GB. Eller velg en video fra arbeidsmappen under, eller let deg frem til den.</p>
-      <div class="form"><button id="browseBtn">Finn video ...</button><input type="text" id="pathIn" placeholder="eller lim inn filsti til videoen" value="${esc(pending?.path || "")}"></div>
+      <p class="big">Dra en video eller lydfil hit</p>
+      <p>Opptil 4 GB. Eller velg en fil fra arbeidsmappen under, eller let deg frem til den.</p>
+      <div class="form"><button id="browseBtn">Finn fil ...</button><input type="text" id="pathIn" placeholder="eller lim inn filsti til video eller lyd" value="${esc(pending?.path || "")}"></div>
       <div class="form">
         <select id="langIn">${langOptions(settings.lastLang || "no")}</select>
         <select id="spkIn"><option value="0">Antall talere: finn selv</option>${[1, 2, 3, 4, 5, 6, 8].map((n) => `<option value="${n}">${n} ${n === 1 ? "taler" : "talere"}</option>`).join("")}</select>
@@ -1544,25 +1762,57 @@ function showAccessHelp(p) {
   $("privBtn").onclick = () => sh(`/usr/bin/open "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"`);
 }
 
-async function exportTexts(j) {
-  if (j.exported) return;
+/* Kopierer tekstfilene fra jobbmappen til resultatmappen. Returnerer navnene på filer som ikke kunne skrives
+   (for eksempel fordi Word-dokumentet er åpent i Word på Windows). force kopierer på nytt selv om det er gjort før. */
+async function exportTexts(j, force = false) {
+  if (j.exported && !force) return [];
   const dir = `${BASE}/jobs/${j.id}`;
   const od = j.outDir || J(settings.outDir, stemOf(j.video));
   await D.fs.mkdir(od, { recursive: true }).catch(() => {});
   const base = J(od, stemOf(j.video));
-  for (const [from, to] of [[`${dir}/transkripsjon.txt`, `${base}.transkripsjon.txt`], [`${dir}/transkripsjon.srt`, `${base}.srt`]]) {
+  const failed = [];
+  const files = [
+    [`${dir}/transkripsjon.txt`, `${base}.transkripsjon.txt`],
+    [`${dir}/transkripsjon.srt`, `${base}.srt`],
+    [`${dir}/transkripsjon.docx`, `${base}.docx`],
+  ];
+  for (const [from, to] of files) {
     if (!(await D.fs.exists(from))) continue;
-    await D.fs.copyFile(from, to).catch(() => sh(`/bin/cp ${q(from)} ${q(to)} 2>/dev/null; true`));
+    let ok = await D.fs.copyFile(from, to).then(() => true, () => false);
+    if (!ok && !WIN) ok = (await sh(`/bin/cp ${q(from)} ${q(to)} 2>&1`)).code === 0;
+    if (!ok) failed.push(baseName(to));
   }
   j.exported = true;
   const meta = await readJSON(`${dir}/meta.json`, {});
   await writeJSON(`${dir}/meta.json`, { ...meta, exported: true });
+  return failed;
+}
+
+/* «Oppdater tekstfiler»: skriver TXT, SRT og DOCX på nytt med talernavnene og kopierer dem til resultatmappen. */
+async function refreshTexts() {
+  const j = jobs.find((x) => x.id === cur);
+  if (!j || !tr || tr.videoOnly) return;
+  const b = $("refreshBtn");
+  b.disabled = true; b.textContent = "Oppdaterer ...";
+  try {
+    await D.fs.writeFile(WORKER, $("workerPy").textContent.replace(/^\n/, ""), "utf8");
+    const dir = `${BASE}/jobs/${j.id}`;
+    const cmd = WIN ? `set PYTHONUTF8=1&& "${PY}" "${WORKER}" export --job "${dir}"` : `${q(PY)} ${q(WORKER)} export --job ${q(dir)}`;
+    const r = await sh(`${cmd} 2>&1`, 120000);
+    if (r.code !== 0) throw new Error(r.out.split("\n").filter(Boolean).pop() || "ukjent feil");
+    const failed = await exportTexts(j, true);
+    if (failed.length) alertBox(`Kunne ikke oppdatere ${failed.join(", ")}. Lukk filen hvis den er åpen (for eksempel i Word), og prøv igjen.`);
+    else b.textContent = "Oppdatert";
+  } catch (e) {
+    alertBox("Klarte ikke å oppdatere tekstfilene: " + e.message);
+  }
+  setTimeout(() => { b.disabled = false; b.textContent = "Oppdater tekstfiler"; }, 2500);
 }
 
 async function startTranscribe(videoOnly = false) {
   $("newErr").textContent = "";
   let p = $("pathIn").value.trim().replace(/^["']|["']$/g, "").replace(/^~(?=[\\/])/, HOME);
-  if (!p) { $("newErr").textContent = "Velg en video først."; return; }
+  if (!p) { $("newErr").textContent = "Velg en video eller lydfil først."; return; }
   let fsErr = "";
   const st = await D.fs.stat(p).catch((e) => { fsErr = e.message; return null; });
   if (!st && /EPERM|EACCES/.test(fsErr)) return showAccessHelp(p);
@@ -1591,7 +1841,7 @@ async function startTranscribe(videoOnly = false) {
       $("newErr").textContent = "Kunne ikke lese videoen: " + c.out; return;
     }
   }
-  const outDir = J(settings.outDir, stemOf(p));
+  const outDir = outDirFor(p);
   await D.fs.mkdir(outDir, { recursive: true }).catch(() => {});
   const meta = { id, video: p, src, outDir, name: baseName(p), size: st.size, lang, speakers, created: Date.now(), diarize: !skipDiar, videoOnly };
   await writeJSON(`${dir}/meta.json`, meta);
@@ -1703,6 +1953,7 @@ async function openJob(id) {
   $("title").textContent = j.name;
   $("finderBtn").hidden = false;
   $("outBtn").hidden = false;
+  $("refreshBtn").hidden = true;
   $("outBtn").onclick = () => D.shell.openPath(j.outDir || J(settings.outDir, stemOf(j.video))).catch(() => {});
   armDelete(j);
   const st = await readJSON(`${BASE}/jobs/${id}/status.json`, {});
@@ -1767,7 +2018,7 @@ async function showTranscript(j) {
   const stj = await readJSON(`${dir}/status.json`, {});
   if (!tr && (j.videoOnly || stj.videoOnly)) tr = { lines: [], speakers: [], duration: j.duration || 0, videoOnly: true };
   if (!tr) return showProgress(j);
-  $("search").hidden = $("copyBtn").hidden = !!tr.videoOnly;
+  $("search").hidden = $("copyBtn").hidden = $("refreshBtn").hidden = !!tr.videoOnly;
   $("search").value = "";
   $("clipbar").hidden = false;
   $("clipErr").textContent = "";
@@ -1775,7 +2026,7 @@ async function showTranscript(j) {
   $("body").classList.add("split");
   $("body").innerHTML = `
     <div class="pcol">
-      <div class="vbox"><video id="vid" playsinline preload="auto"></video><div class="vmsg" id="vmsg">Forbereder avspilling ...</div></div>
+      <div class="vbox"><video id="vid" playsinline preload="auto"></video><div class="vmsg" id="vaudio" hidden><b>Lydfil</b><span class="muted">${esc(j.name)}</span></div><div class="vmsg" id="vmsg">Forbereder avspilling ...</div></div>
       <div class="ctrls">
         <button id="pPlay" class="pri">Spill av</button>
         <button data-jump="-10">-10 s</button><button data-jump="-2">-2 s</button><button data-jump="2">+2 s</button><button data-jump="10">+10 s</button>
@@ -1873,6 +2124,7 @@ async function watchProxy(j) {
     const total = st.duration || st.segs.reduce((s, x) => s + x.dur, 0);
     if (!P.dur || tr.videoOnly) { P.dur = total; if (tr && !tr.duration) tr.duration = total; drawTimeline(); onTime(); }
     $("vmsg").hidden = true;
+    if ($("vaudio")) $("vaudio").hidden = !isAudio(j.video);
     return loadSeg(0, 0, false);
   }
   const busy = await running("proxy");
@@ -2047,7 +2299,7 @@ async function makeBatch() {
   if (await running("clip")) { $("clipErr").textContent = "Snippmaster lager allerede klipp. Vent til køen er ferdig."; return; }
   const od = j.outDir || J(settings.outDir, stemOf(j.video));
   await D.fs.mkdir(od, { recursive: true }).catch(() => {});
-  const ext = extOf(j.video), stem = stemOf(j.video), mode = $("mode").value, boost = $("boostIn").checked, denoise = $("denoiseIn").value;
+  const ext = /\.(amr|qta)$/i.test(j.video) ? ".m4a" : extOf(j.video), stem = stemOf(j.video), mode = $("mode").value, boost = $("boostIn").checked, denoise = $("denoiseIn").value;
   settings.boost = boost; settings.denoise = denoise; saveSettings();
   const taken = new Set();
   const queue = [];
@@ -2157,6 +2409,7 @@ $("checkBtn").onclick = () => install(true);
 $("skipBtn").onclick = () => { skipDiar = true; enterApp(); };
 $("newBtn").onclick = () => { clearInterval(poll); renderNew(); };
 $("settingsBtn").onclick = renderSettings;
+$("refreshBtn").onclick = refreshTexts;
 $("helpBtn").onclick = () => ($("helpPanel").hidden ? openHelp() : closeHelp());
 $("helpClose").onclick = closeHelp;
 document.addEventListener("click", (e) => {

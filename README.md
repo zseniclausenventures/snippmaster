@@ -1,12 +1,12 @@
 # Snippmaster
 
-Snippmaster gjør om videoer til tekst og klipper ut bitene du trenger, i full kvalitet. Alt skjer på din egen maskin. Ingenting lastes opp til skyen.
+Snippmaster gjør om videoer og lydopptak til tekst og klipper ut bitene du trenger, i full kvalitet. Alt skjer på din egen maskin. Ingenting lastes opp til skyen.
 
 Appen finnes for Mac med Apple Silicon (M1 og nyere) og for Windows-PC. Den er laget av OhJoy Ventures AS under Ezerkoesz Ventures™.
 
 ## Hva appen gjør
 
-- **Transkriberer video** på norsk, engelsk og ungarsk, og på over 90 andre språk, med tidsstempel høyst fire sekunder fra hverandre.
+- **Transkriberer video og lyd** på norsk, engelsk og ungarsk, og på over 90 andre språk, med tidsstempel høyst fire sekunder fra hverandre.
 - **Skiller talere**, slik at du ser hvem som sier hva. Du kan gi talerne navn.
 - **Lager klipp** fra tidspunktene du velger, i samme kvalitet som originalen. Klippene får navn etter tidspunktet, for eksempel `intervju_01m24s-01m52s.mov`.
 - **Løfter svak tale**, slik at lavmælte stemmer blir tydelige, både i transkriberingen og i klippene.
@@ -26,6 +26,17 @@ Du trenger 15 GB ledig plass og nettilgang første gang. Appen laster selv ned d
 
 ### Windows
 
+Et NVIDIA-skjermkort gir full fart. Uten det går transkriberingen på prosessoren og tar lengre tid. Velg én av måtene under.
+
+**Måte 1: Last ned installasjonsfilen**
+
+1. Gå til [nyeste versjon](https://github.com/zseniclausenventures/snippmaster/releases/latest) og last ned `Snippmaster-Setup-....exe` under **Assets**.
+2. Kanskje sier nettleseren at filen ikke lastes ned ofte. Velg da **Keep** i Edge, eventuelt via **...**, eller **Keep anyway** under **Show more**.
+3. Åpne filen. Windows viser trolig en blå boks med teksten **Windows protected your PC**. Det skjer fordi appen ikke har et kjøpt signeringssertifikat, ikke fordi noe er galt. Trykk **More info** og deretter **Run anyway**.
+4. Følg installasjonen. Appen spør etter Hugging Face-nøkkelen første gang den starter (se under).
+
+**Måte 2: Én linje i PowerShell (ingen advarsel fra Windows)**
+
 1. Åpne PowerShell: trykk Windows-tasten, skriv `PowerShell` og trykk Enter.
 2. Lim inn denne linjen og trykk Enter:
 
@@ -35,11 +46,11 @@ Du trenger 15 GB ledig plass og nettilgang første gang. Appen laster selv ned d
 
 3. Lim inn Hugging Face-nøkkelen når du blir spurt (se under).
 
-Skriptet installerer og starter appen. Samme linje oppdaterer til nyeste versjon senere. Et NVIDIA-skjermkort gir full fart. Uten det går transkriberingen på prosessoren og tar lengre tid.
+Skriptet installerer og starter appen. Samme linje oppdaterer til nyeste versjon senere.
 
 ### Mac
 
-1. Last ned `Snippmaster-...-mac-arm64.dmg` fra [nyeste versjon](https://github.com/zseniclausenventures/snippmaster/releases).
+1. Last ned `Snippmaster-...-mac-arm64.dmg` fra [nyeste versjon](https://github.com/zseniclausenventures/snippmaster/releases/latest).
 2. Åpne filen og dra Snippmaster over i **Applications**.
 3. Start appen fra Applications. Appen er signert og godkjent av Apple, så den åpnes uten omveier.
 
@@ -60,9 +71,13 @@ Første gang laster appen ned Python, ffmpeg og talemodellene. Det tar 15–40 m
 
 ## Slik bruker du appen
 
-### 1. Velg video
+### 1. Velg video eller lydfil
 
-Trykk **Ny video** og dra en video inn i vinduet, eller trykk **Finn video ...**. Videoer på opptil 4 GB går fint.
+Trykk **Ny video** og dra en video eller lydfil inn i vinduet, eller trykk **Finn fil ...**. Filer på opptil 4 GB går fint.
+
+De vanligste lydformatene virker: MP3, M4A, WAV, AAC, FLAC, OGG, Opus, WMA, AIFF, CAF og AMR (fra mobilopptak). En lydfil spilles av i samme spiller som en video, bare uten bilde.
+
+Fra iPhone virker video fra kameraet (`.MOV`, også HEVC og HDR), vanlige taleopptak (`.m4a`) og lagdelte taleopptak (`.qta`). I lagdelte opptak mikses alle lagene sammen, slik at både transkripsjonen, avspillingen og klippene får med alt.
 
 ### 2. Transkriber, eller gå rett til spilleren
 
@@ -73,7 +88,15 @@ Trykk **Ny video** og dra en video inn i vinduet, eller trykk **Finn video ...**
 
 Teksten vises ved siden av videoen, med tidspunkt og farge for hver taler. Skriv navn i talerfeltene øverst, så oppdateres hele teksten. Bruk **Søk i teksten** for å finne et ord, og **Kopier tekst** for å lime teksten inn et annet sted.
 
-Teksten lagres også automatisk i resultatmappen som `.txt` og som undertekstfil `.srt`.
+Teksten lagres også automatisk i resultatmappen, i tre formater:
+
+- `videonavn.docx`: Word-dokument med tittel, dato, talere og hele samtalen, med tidspunkt og talernavn foran hvert avsnitt
+- `videonavn.transkripsjon.txt`: ren tekst, én linje per tidspunkt
+- `videonavn.srt`: undertekstfil
+
+Har du gitt talerne navn, trykker du **Oppdater tekstfiler**. Da skrives alle tre filene på nytt med navnene i stedet for «Taler 1» og «Taler 2». Lukk Word-dokumentet først hvis det er åpent.
+
+**Hvor er resultatmappen?** Den er en undermappe med samme navn som videoen, i mappen der videoen ligger. Legger du videoene i en egen mappe, for eksempel `Videos\Snippmaster\Intervjuer\møte.mp4`, havner tekst og klipp i `Videos\Snippmaster\Intervjuer\møte\`.
 
 ### 4. Marker klipp
 
@@ -107,7 +130,7 @@ Velg innstillinger og trykk **Lag alle klipp**:
 - **Løft svak tale:** Jevner ut lyden, slik at svake partier blir tydelige. Slått på som standard.
 - **Støyfilter:** *Av*, *Lett* eller *Kraftig*. Start med *Lett*. *Kraftig* fjerner mer, men kan gjøre stemmen litt metallisk. Filteret tar jevn støy som sus og vifter, ikke plutselige lyder.
 
-Klippene havner i resultatmappen. Trykk **Resultatmappe** for å åpne den. Originalvideoen endres aldri.
+Klippene havner i resultatmappen. Trykk **Resultatmappe** for å åpne den. Klipp fra lydfiler får samme format som originalen, bortsett fra AMR og QTA, som blir M4A. Originalfilen endres aldri.
 
 ### 6. Rydd
 
@@ -136,7 +159,7 @@ Den samme veiledningen finnes i appen under **Hjelp**.
 
 ### Innstillinger
 
-Under **Innstillinger** velger du hvilken mappe videoene hentes fra, og hvor klipp og tekst lagres. Standard er `Movies/Snippmaster` på Mac og `Videos\Snippmaster` på Windows.
+Under **Innstillinger** velger du hvilken mappe videoene hentes fra. Standard er `Movies/Snippmaster` på Mac og `Videos\Snippmaster` på Windows. Klipp og tekst lagres som standard sammen med videoen. Vil du samle alt ett annet sted, slår du av **Lagre transkripsjoner og klipp sammen med videoen** og velger en egen mappe.
 
 ## Personvern
 
@@ -182,7 +205,7 @@ Mac signeres og notariseres når disse secrets finnes:
 | `APPLE_APP_SPECIFIC_PASSWORD` | App-spesifikt passord fra account.apple.com |
 | `APPLE_TEAM_ID` | Team ID fra developer.apple.com |
 
-Windows bygges foreløpig usignert.
+Windows bygges foreløpig usignert. Brukere som laster ned .exe-filen får derfor SmartScreen-advarselen beskrevet under Installasjon. PowerShell-skriptet fjerner nedlastingsmerket og unngår advarselen.
 
 ## Lisens
 
