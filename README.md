@@ -1,12 +1,12 @@
 # Snippmaster
 
-Snippmaster gjør om videoer til tekst og klipper ut bitene du trenger, i full kvalitet. Alt skjer på din egen maskin. Ingenting lastes opp til skyen.
+Snippmaster gjør om videoer og lydopptak til tekst og klipper ut bitene du trenger, i full kvalitet. Alt skjer på din egen maskin. Ingenting lastes opp til skyen.
 
 Appen finnes for Mac med Apple Silicon (M1 og nyere) og for Windows-PC. Den er laget av OhJoy Ventures AS under Ezerkoesz Ventures™.
 
 ## Hva appen gjør
 
-- **Transkriberer video** på norsk, engelsk og ungarsk, og på over 90 andre språk, med tidsstempel høyst fire sekunder fra hverandre.
+- **Transkriberer video og lyd** på norsk, engelsk og ungarsk, og på over 90 andre språk, med tidsstempel høyst fire sekunder fra hverandre.
 - **Skiller talere**, slik at du ser hvem som sier hva. Du kan gi talerne navn.
 - **Lager klipp** fra tidspunktene du velger, i samme kvalitet som originalen. Klippene får navn etter tidspunktet, for eksempel `intervju_01m24s-01m52s.mov`.
 - **Løfter svak tale**, slik at lavmælte stemmer blir tydelige, både i transkriberingen og i klippene.
@@ -71,9 +71,11 @@ Første gang laster appen ned Python, ffmpeg og talemodellene. Det tar 15–40 m
 
 ## Slik bruker du appen
 
-### 1. Velg video
+### 1. Velg video eller lydfil
 
-Trykk **Ny video** og dra en video inn i vinduet, eller trykk **Finn video ...**. Videoer på opptil 4 GB går fint.
+Trykk **Ny video** og dra en video eller lydfil inn i vinduet, eller trykk **Finn fil ...**. Filer på opptil 4 GB går fint.
+
+De vanligste lydformatene virker: MP3, M4A, WAV, AAC, FLAC, OGG, Opus, WMA, AIFF, CAF og AMR (fra mobilopptak). En lydfil spilles av i samme spiller som en video, bare uten bilde.
 
 ### 2. Transkriber, eller gå rett til spilleren
 
@@ -126,7 +128,7 @@ Velg innstillinger og trykk **Lag alle klipp**:
 - **Løft svak tale:** Jevner ut lyden, slik at svake partier blir tydelige. Slått på som standard.
 - **Støyfilter:** *Av*, *Lett* eller *Kraftig*. Start med *Lett*. *Kraftig* fjerner mer, men kan gjøre stemmen litt metallisk. Filteret tar jevn støy som sus og vifter, ikke plutselige lyder.
 
-Klippene havner i resultatmappen. Trykk **Resultatmappe** for å åpne den. Originalvideoen endres aldri.
+Klippene havner i resultatmappen. Trykk **Resultatmappe** for å åpne den. Klipp fra lydfiler får samme format som originalen, bortsett fra AMR, som blir M4A. Originalfilen endres aldri.
 
 ### 6. Rydd
 

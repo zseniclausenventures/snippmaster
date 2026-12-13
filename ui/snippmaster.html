@@ -229,7 +229,7 @@ kbd{font:11px "IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;bo
           </select>
         </label>
         <label style="cursor:pointer"><input type="checkbox" id="boostIn" checked style="min-height:18px;width:18px"> Løft svak tale</label>
-        <label title="Fjerner jevn bakgrunnsstøy (sus, vifter, trafikk) i klippene. Kan gjøre stemmen litt metallisk på Kraftig. Originalvideoen endres aldri.">Støyfilter
+        <label title="Fjerner jevn bakgrunnsstøy (sus, vifter, trafikk) i klippene. Kan gjøre stemmen litt metallisk på Kraftig. Originalfilen endres aldri.">Støyfilter
           <select id="denoiseIn">
             <option value="off">Av</option>
             <option value="light">Lett</option>
@@ -251,7 +251,7 @@ kbd{font:11px "IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;bo
 
 <div class="modal" id="browser" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="brTitle">
-    <header><b id="brTitle">Velg video</b><button id="brUp">Opp et nivå</button></header>
+    <header><b id="brTitle">Velg video eller lydfil</b><button id="brUp">Opp et nivå</button></header>
     <div class="crumb mono" id="brPath"></div>
     <div class="quick" id="brQuick"></div>
     <div class="flist" id="brList"></div>
@@ -439,6 +439,25 @@ def probe_duration(path):
         return float(json.loads(r.stdout)["format"]["duration"])
     except Exception:
         return 0.0
+
+
+def has_video(path):
+    """True hvis filen har et ekte bildespor. Omslagsbilder i lydfiler (attached_pic) teller ikke."""
+    r = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "v", "-show_entries", "stream=index:stream_disposition=attached_pic",
+                        "-of", "json", path], capture_output=True, text=True)
+    try:
+        streams = json.loads(r.stdout).get("streams") or []
+    except Exception:
+        return True
+    return any(not (st.get("disposition") or {}).get("attached_pic") for st in streams)
+
+
+AAC = ["-c:a", "aac", "-b:a", "256k"]
+OPUS = ["-c:a", "libopus", "-b:a", "192k"]
+# Koding for klipp fra lydfiler, valgt etter filtypen klippet får (samme som originalen).
+AUDIO_ENC = {".mp3": ["-c:a", "libmp3lame", "-b:a", "320k"], ".m4a": AAC, ".aac": AAC, ".caf": ["-c:a", "alac"],
+             ".wav": ["-c:a", "pcm_s16le"], ".flac": ["-c:a", "flac"], ".aif": ["-c:a", "pcm_s16be"], ".aiff": ["-c:a", "pcm_s16be"],
+             ".ogg": OPUS, ".oga": OPUS, ".opus": OPUS, ".wma": ["-c:a", "wmav2", "-b:a", "192k"]}
 
 
 def cmd_check(a):
@@ -909,10 +928,21 @@ def do_clip(video, out, start, end, mode, on_progress, boost=False, denoise="off
     """Lager ett klipp. Returnerer (ok, feilmelding)."""
     length = end - start
     ext = os.path.splitext(out)[1].lower()
-    maps = ["-map", "0:v:0?", "-map", "0:a?"]
-    extra = ["-movflags", "+faststart"] if ext in (".mp4", ".mov", ".m4v") else []
-    acodec = ["-c:a", "libopus", "-b:a", "192k"] if ext == ".webm" else ["-c:a", "aac", "-b:a", "256k"]
+    extra = ["-movflags", "+faststart"] if ext in (".mp4", ".mov", ".m4v", ".m4a") else []
     af = clip_audio_filter(boost, denoise)
+    if not has_video(video):
+        # Lydfil: bare lydsporet (omslagsbilde droppes), kodet i samme format som originalen.
+        maps = ["-map", "0:a:0"]
+        acodec = AUDIO_ENC.get(ext, AAC)
+        if af or ext == ".flac":
+            # FLAC kodes alltid på nytt (tapsfritt): kopiert FLAC beholder lengden fra originalens filhode.
+            variants = [(["-af", af] if af else []) + acodec]
+        else:
+            variants = [["-c:a", "copy"], acodec]
+        variants = [o + (["-avoid_negative_ts", "make_zero"] if mode == "copy" else []) for o in variants]
+        return _run_clip(video, out, start, length, maps, variants, extra, on_progress)
+    maps = ["-map", "0:v:0?", "-map", "0:a?"]
+    acodec = ["-c:a", "libopus", "-b:a", "192k"] if ext == ".webm" else ["-c:a", "aac", "-b:a", "256k"]
     boosted = ["-af", af] + acodec
     if mode == "copy":
         if af:
@@ -930,6 +960,11 @@ def do_clip(video, out, start, end, mode, on_progress, boost=False, denoise="off
         else:
             v = ["-c:v", "libx264", "-crf", "16", "-preset", "veryfast"]
         variants = [v + boosted] if af else [v + ["-c:a", "copy"], v + ["-c:a", "aac", "-b:a", "320k"]]
+    return _run_clip(video, out, start, length, maps, variants, extra, on_progress)
+
+
+def _run_clip(video, out, start, length, maps, variants, extra, on_progress):
+    """Prøver kodevalgene etter tur til ett lykkes. Returnerer (ok, feilmelding)."""
     err = ""
     for opts in variants:
         cmd = [FFMPEG, "-y", "-v", "error", "-ss", "%.3f" % start, "-i", video, "-t", "%.3f" % length] + maps + opts + extra + \
@@ -996,6 +1031,7 @@ def cmd_proxy(a):
     for f in glob.glob(os.path.join(a.dir, "seg_*.mp4")):
         os.remove(f)
     duration = probe_duration(a.video)
+    audio_only = not has_video(a.video)
     if sys.platform == "darwin":
         encs = [["-c:v", "h264_videotoolbox", "-b:v", "900k"], ["-c:v", "libx264", "-preset", "veryfast", "-crf", "30"]]
     elif IS_WIN:
@@ -1004,9 +1040,14 @@ def cmd_proxy(a):
         encs = [["-c:v", "libx264", "-preset", "veryfast", "-crf", "30"]]
     scale = "scale='trunc(min(1,640/max(iw,ih))*iw/2)*2':'trunc(min(1,640/max(iw,ih))*ih/2)*2',format=yuv420p"
     err = ""
+    if audio_only:
+        # Lydfil: forhåndsvisningen er bare lyd (AAC i MP4), som spilleren kan spille uten bilde.
+        encs = [["-vn"]]
     for enc in encs:
-        cmd = [FFMPEG, "-y", "-v", "error", "-i", a.video, "-map", "0:v:0", "-map", "0:a:0?", "-vf", scale] + enc + \
-              ["-force_key_frames", "expr:gte(t,n_forced*%d)" % a.seg, "-c:a", "aac", "-b:a", "96k", "-ac", "2",
+        vpart = ["-map", "0:a:0"] + enc if audio_only else \
+            ["-map", "0:v:0", "-map", "0:a:0?", "-vf", scale] + enc + ["-force_key_frames", "expr:gte(t,n_forced*%d)" % a.seg]
+        cmd = [FFMPEG, "-y", "-v", "error", "-i", a.video] + vpart + \
+              ["-c:a", "aac", "-b:a", "96k", "-ac", "2",
                "-f", "segment", "-segment_time", str(a.seg), "-reset_timestamps", "1",
                "-segment_format_options", "movflags=+faststart", "-progress", "pipe:1", "-nostats",
                os.path.join(a.dir, "seg_%03d.mp4")]
@@ -1024,7 +1065,7 @@ def cmd_proxy(a):
         err = p.stderr.read()
         if p.wait() == 0:
             break
-        print("Forhåndsvisning feilet med", enc[1], "-", err.strip()[-300:], file=sys.stderr, flush=True)
+        print("Forhåndsvisning feilet med", enc[1] if len(enc) > 1 else enc[0], "-", err.strip()[-300:], file=sys.stderr, flush=True)
         for f in glob.glob(os.path.join(a.dir, "seg_*.mp4")):
             os.remove(f)
     files = sorted(glob.glob(os.path.join(a.dir, "seg_*.mp4")))
@@ -1330,11 +1371,15 @@ function renderLib() {
     const s = j.status || {};
     const state = s.videoOnly ? "Kun video, ikke transkribert" : s.done ? LANGS[j.lang] : s.stage === "error" ? "Feil" : (STAGES[s.stage] || "Venter") + " ...";
     return `<button class="item${j.id === cur ? " on" : ""}" data-id="${esc(j.id)}"><b>${esc(j.name)}</b><span>${esc(state)}</span></button>`;
-  }).join("") || `<p class="muted" style="margin:4px">Ingen videoer ennå.</p>`;
+  }).join("") || `<p class="muted" style="margin:4px">Ingen filer ennå.</p>`;
 }
 
 /* ---------- innstillinger: arbeidsmappe og utmappe ---------- */
 const VIDEO_EXT = /\.(mov|mp4|m4v|mkv|avi|webm|mts|m2ts|mxf|wmv|mpg|mpeg|3gp)$/i;
+// Vanlige lydformater. Lydfiler transkriberes og klippes som video, men spilleren viser ikke bilde.
+const AUDIO_EXT = /\.(mp3|m4a|wav|aac|flac|ogg|oga|opus|wma|aif|aiff|amr|caf)$/i;
+const MEDIA_EXT = { test: (n) => VIDEO_EXT.test(n) || AUDIO_EXT.test(n) };
+const isAudio = (p) => AUDIO_EXT.test(String(p));
 let settings = { inDir: "", outDir: "", same: true };
 const defaultDir = () => WIN ? `${HOME}\\Videos\\Snippmaster` : `${HOME}/Movies/Snippmaster`;
 async function loadSettings() {
@@ -1366,8 +1411,8 @@ function renderSettings() {
   $("body").innerHTML = `
     <div style="max-width:720px;margin:12px auto">
       <div class="setrow">
-        <b>Arbeidsmappe for videoer</b>
-        <span class="muted">Legg videoene her, så dukker de opp under «Ny video» og kan velges med ett klikk.</span>
+        <b>Arbeidsmappe for video og lyd</b>
+        <span class="muted">Legg video- og lydfilene her, så dukker de opp under «Ny video» og kan velges med ett klikk.</span>
         <span class="p">${esc(settings.inDir)}</span>
         <div class="btns"><button data-set="inDir">Endre mappe</button><button data-open="${esc(settings.inDir)}">Åpne i ${WIN ? "Utforsker" : "Finder"}</button></div>
       </div>
@@ -1426,7 +1471,7 @@ function helpHtml() {
 
     <h3 id="h-start">Kom i gang</h3>
     <ol>
-      <li>Trykk <b>Ny video</b>. Dra en video inn i vinduet, eller trykk <b>Finn video ...</b>. Videoer på opptil 4 GB går fint.</li>
+      <li>Trykk <b>Ny video</b>. Dra en video eller lydfil inn i vinduet, eller trykk <b>Finn fil ...</b>. Filer på opptil 4 GB går fint. Lydformater som MP3, M4A, WAV, AAC, FLAC, OGG, Opus, WMA, AIFF og AMR virker også.</li>
       <li>Velg språk og trykk <b>Start transkribering</b>. Du ser fremdrift og omtrentlig tid igjen. Du kan lukke appen mens den jobber, og du får varsel når den er ferdig.</li>
       <li>Vil du bare klippe, trykk <b>Åpne i spilleren uten transkribering</b>. Du kan transkribere senere med <b>Transkriber denne videoen</b>.</li>
       <li>Når teksten er ferdig, kan du gi talerne navn i feltene over teksten. Bruk <b>Søk i teksten</b> og <b>Kopier tekst</b> etter behov.</li>
@@ -1444,7 +1489,7 @@ function helpHtml() {
     <pre>1:24-1:52 Innledning
 3:10-3:45
 1:02:03-1:04:30 Avslutning</pre>
-    <p>Trykk <b>Lag alle klipp</b>. Klippene får navn etter tidspunktet, for eksempel <code>video_01m24s-01m52s.mov</code>. Originalvideoen endres aldri.</p>
+    <p>Trykk <b>Lag alle klipp</b>. Klippene får navn etter tidspunktet, for eksempel <code>video_01m24s-01m52s.mov</code>. Klipp fra lydfiler får samme format som originalen (AMR blir M4A). Originalfilen endres aldri.</p>
     <table>
       <tr><td><b>Eksakt kutt</b></td><td>Kutter nøyaktig der du har markert. Bildet blir visuelt likt originalen.</td></tr>
       <tr><td><b>Tapsfri kopi</b></td><td>Raskest, og bildet endres ikke. Klippet kan starte et lite øyeblikk før markeringen.</td></tr>
@@ -1520,7 +1565,7 @@ function closeHelp() {
 let br = { mode: "file", dir: "", onPick: null };
 function openBrowser(mode, startDir, onPick) {
   br = { mode, dir: startDir, onPick };
-  $("brTitle").textContent = mode === "file" ? "Velg video" : "Velg mappe";
+  $("brTitle").textContent = mode === "file" ? "Velg video eller lydfil" : "Velg mappe";
   $("brPick").hidden = mode !== "folder";
   const places = WIN
     ? [["Arbeidsmappe", settings.inDir], ["Hjem", HOME], ["Videos", `${HOME}\\Videos`], ["Downloads", `${HOME}\\Downloads`], ["Desktop", `${HOME}\\Desktop`], ["Documents", `${HOME}\\Documents`]]
@@ -1551,7 +1596,7 @@ async function listDir(dir) {
     return;
   }
   const dirs = ents.filter((e) => e.isDirectory && !e.name.startsWith(".") && !/\.(app|photoslibrary|bundle)$/.test(e.name)).sort((a, b) => a.name.localeCompare(b.name, "nb"));
-  const files = br.mode === "file" ? ents.filter((e) => e.isFile && VIDEO_EXT.test(e.name)) : [];
+  const files = br.mode === "file" ? ents.filter((e) => e.isFile && MEDIA_EXT.test(e.name)) : [];
   const fileRows = [];
   for (const f of files) {
     const st = await D.fs.stat(J(dir, f.name)).catch(() => null);
@@ -1561,7 +1606,7 @@ async function listDir(dir) {
   $("brList").innerHTML =
     dirs.map((d) => `<button class="fi" data-dir="${esc(J(dir, d.name))}"><span>▸</span><span class="n">${esc(d.name)}</span><span class="m">mappe</span></button>`).join("") +
     fileRows.map((f) => `<button class="fi" data-file="${esc(J(dir, f.name))}" data-size="${f.size}"><span>▶</span><span class="n">${esc(f.name)}</span><span class="m">${fmtSize(f.size)} · ${new Date(f.t).toLocaleDateString("nb-NO")}</span></button>`).join("") ||
-    `<p class="muted" style="padding:8px">${br.mode === "file" ? "Ingen videoer eller mapper her." : "Ingen undermapper her."}</p>`;
+    `<p class="muted" style="padding:8px">${br.mode === "file" ? "Ingen video, lydfiler eller mapper her." : "Ingen undermapper her."}</p>`;
 }
 $("brList").addEventListener("click", (e) => {
   const d = e.target.closest("[data-dir]");
@@ -1618,7 +1663,7 @@ async function listWorkVideos(choose) {
   const ents = await D.fs.readdir(settings.inDir).catch(() => []);
   const rows = [];
   for (const e of ents) {
-    if (!e.isFile || !VIDEO_EXT.test(e.name)) continue;
+    if (!e.isFile || !MEDIA_EXT.test(e.name)) continue;
     const p = J(settings.inDir, e.name);
     const st = await D.fs.stat(p).catch(() => null);
     rows.push({ p, name: e.name, size: st?.size || 0, t: st?.mtimeMs || 0 });
@@ -1626,9 +1671,9 @@ async function listWorkVideos(choose) {
   rows.sort((a, b) => b.t - a.t);
   const done = new Set(jobs.map((j) => j.video));
   if (!$("vids")) return;
-  $("vids").innerHTML = `<h3>Videoer i arbeidsmappen (${esc(settings.inDir)})</h3>` + (rows.length
+  $("vids").innerHTML = `<h3>Video og lyd i arbeidsmappen (${esc(settings.inDir)})</h3>` + (rows.length
     ? rows.map((r) => `<button class="fi" data-pick="${esc(r.p)}" data-size="${r.size}"><span>▶</span><span class="n">${esc(r.name)}</span><span class="m">${done.has(r.p) ? "transkribert · " : ""}${fmtSize(r.size)}</span></button>`).join("")
-    : `<p class="muted">Tom. Legg videoer i mappen, så dukker de opp her. <button data-open="${esc(settings.inDir)}" style="min-height:32px;padding:4px 10px">Åpne mappen</button></p>`);
+    : `<p class="muted">Tom. Legg video- eller lydfiler i mappen, så dukker de opp her. <button data-open="${esc(settings.inDir)}" style="min-height:32px;padding:4px 10px">Åpne mappen</button></p>`);
   $("vids").onclick = (e) => { const b = e.target.closest("[data-pick]"); if (b) choose(b.dataset.pick, Number(b.dataset.size)); };
 }
 
@@ -1641,9 +1686,9 @@ function renderNew(msg) {
   $("clipbar").hidden = true;
   $("body").innerHTML = `
     <div class="drop" id="drop">
-      <p class="big">Dra en video hit</p>
-      <p>Opptil 4 GB. Eller velg en video fra arbeidsmappen under, eller let deg frem til den.</p>
-      <div class="form"><button id="browseBtn">Finn video ...</button><input type="text" id="pathIn" placeholder="eller lim inn filsti til videoen" value="${esc(pending?.path || "")}"></div>
+      <p class="big">Dra en video eller lydfil hit</p>
+      <p>Opptil 4 GB. Eller velg en fil fra arbeidsmappen under, eller let deg frem til den.</p>
+      <div class="form"><button id="browseBtn">Finn fil ...</button><input type="text" id="pathIn" placeholder="eller lim inn filsti til video eller lyd" value="${esc(pending?.path || "")}"></div>
       <div class="form">
         <select id="langIn">${langOptions(settings.lastLang || "no")}</select>
         <select id="spkIn"><option value="0">Antall talere: finn selv</option>${[1, 2, 3, 4, 5, 6, 8].map((n) => `<option value="${n}">${n} ${n === 1 ? "taler" : "talere"}</option>`).join("")}</select>
@@ -1744,7 +1789,7 @@ async function refreshTexts() {
 async function startTranscribe(videoOnly = false) {
   $("newErr").textContent = "";
   let p = $("pathIn").value.trim().replace(/^["']|["']$/g, "").replace(/^~(?=[\\/])/, HOME);
-  if (!p) { $("newErr").textContent = "Velg en video først."; return; }
+  if (!p) { $("newErr").textContent = "Velg en video eller lydfil først."; return; }
   let fsErr = "";
   const st = await D.fs.stat(p).catch((e) => { fsErr = e.message; return null; });
   if (!st && /EPERM|EACCES/.test(fsErr)) return showAccessHelp(p);
@@ -1958,7 +2003,7 @@ async function showTranscript(j) {
   $("body").classList.add("split");
   $("body").innerHTML = `
     <div class="pcol">
-      <div class="vbox"><video id="vid" playsinline preload="auto"></video><div class="vmsg" id="vmsg">Forbereder avspilling ...</div></div>
+      <div class="vbox"><video id="vid" playsinline preload="auto"></video><div class="vmsg" id="vaudio" hidden><b>Lydfil</b><span class="muted">${esc(j.name)}</span></div><div class="vmsg" id="vmsg">Forbereder avspilling ...</div></div>
       <div class="ctrls">
         <button id="pPlay" class="pri">Spill av</button>
         <button data-jump="-10">-10 s</button><button data-jump="-2">-2 s</button><button data-jump="2">+2 s</button><button data-jump="10">+10 s</button>
@@ -2056,6 +2101,7 @@ async function watchProxy(j) {
     const total = st.duration || st.segs.reduce((s, x) => s + x.dur, 0);
     if (!P.dur || tr.videoOnly) { P.dur = total; if (tr && !tr.duration) tr.duration = total; drawTimeline(); onTime(); }
     $("vmsg").hidden = true;
+    if ($("vaudio")) $("vaudio").hidden = !isAudio(j.video);
     return loadSeg(0, 0, false);
   }
   const busy = await running("proxy");
@@ -2230,7 +2276,7 @@ async function makeBatch() {
   if (await running("clip")) { $("clipErr").textContent = "Snippmaster lager allerede klipp. Vent til køen er ferdig."; return; }
   const od = j.outDir || J(settings.outDir, stemOf(j.video));
   await D.fs.mkdir(od, { recursive: true }).catch(() => {});
-  const ext = extOf(j.video), stem = stemOf(j.video), mode = $("mode").value, boost = $("boostIn").checked, denoise = $("denoiseIn").value;
+  const ext = /\.amr$/i.test(j.video) ? ".m4a" : extOf(j.video), stem = stemOf(j.video), mode = $("mode").value, boost = $("boostIn").checked, denoise = $("denoiseIn").value;
   settings.boost = boost; settings.denoise = denoise; saveSettings();
   const taken = new Set();
   const queue = [];
