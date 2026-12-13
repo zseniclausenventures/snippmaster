@@ -452,6 +452,22 @@ def has_video(path):
     return any(not (st.get("disposition") or {}).get("attached_pic") for st in streams)
 
 
+def layer_mix(path, af=""):
+    """Lagdelte opptak (QTA fra Taleopptak på iPhone) har ett lydspor per lag. For lydfiler med flere spor
+    returneres ffmpeg-argumenter som mikser alle lagene til ett spor, med filteret af etterpå.
+    Returnerer None for vanlige filer (ett lydspor, eller video), som da behandles som før."""
+    if has_video(path):
+        return None
+    r = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", path],
+                       capture_output=True, text=True)
+    n = len([x for x in r.stdout.split() if x.strip()])
+    if n < 2:
+        return None
+    graph = "".join("[0:a:%d]" % i for i in range(n)) + \
+        "amix=inputs=%d:duration=longest:normalize=0,alimiter=limit=0.95" % n + ("," + af if af else "") + "[mix]"
+    return ["-filter_complex", graph, "-map", "[mix]"]
+
+
 AAC = ["-c:a", "aac", "-b:a", "256k"]
 OPUS = ["-c:a", "libopus", "-b:a", "192k"]
 # Koding for klipp fra lydfiler, valgt etter filtypen klippet får (samme som originalen).
@@ -822,7 +838,9 @@ def cmd_transcribe(a):
         duration = probe_duration(a.video)
         st.set(duration=duration)
         # Lyden jevnes ut før Whisper hører den, så svak tale blir tydeligere for modellen.
-        subprocess.run([FFMPEG, "-y", "-v", "error", "-i", a.video, "-vn", "-af", BOOST_AF, "-ac", "1", "-ar", "16000",
+        mix = layer_mix(a.video, BOOST_AF)
+        filt = mix if mix else ["-vn", "-af", BOOST_AF]
+        subprocess.run([FFMPEG, "-y", "-v", "error", "-i", a.video] + filt + ["-ac", "1", "-ar", "16000",
                         "-c:a", "pcm_s16le", wav], check=True)
 
         if IS_WIN:
@@ -934,6 +952,10 @@ def do_clip(video, out, start, end, mode, on_progress, boost=False, denoise="off
         # Lydfil: bare lydsporet (omslagsbilde droppes), kodet i samme format som originalen.
         maps = ["-map", "0:a:0"]
         acodec = AUDIO_ENC.get(ext, AAC)
+        mix = layer_mix(video, af)
+        if mix:
+            # Lagdelt opptak: alle lagene mikses til ett spor (kan ikke kopieres).
+            return _run_clip(video, out, start, length, [], [mix + acodec], extra, on_progress)
         if af or ext == ".flac":
             # FLAC kodes alltid på nytt (tapsfritt): kopiert FLAC beholder lengden fra originalens filhode.
             variants = [(["-af", af] if af else []) + acodec]
@@ -1040,11 +1062,12 @@ def cmd_proxy(a):
         encs = [["-c:v", "libx264", "-preset", "veryfast", "-crf", "30"]]
     scale = "scale='trunc(min(1,640/max(iw,ih))*iw/2)*2':'trunc(min(1,640/max(iw,ih))*ih/2)*2',format=yuv420p"
     err = ""
+    mix = layer_mix(a.video) if audio_only else None
     if audio_only:
         # Lydfil: forhåndsvisningen er bare lyd (AAC i MP4), som spilleren kan spille uten bilde.
         encs = [["-vn"]]
     for enc in encs:
-        vpart = ["-map", "0:a:0"] + enc if audio_only else \
+        vpart = (mix or ["-map", "0:a:0"]) + enc if audio_only else \
             ["-map", "0:v:0", "-map", "0:a:0?", "-vf", scale] + enc + ["-force_key_frames", "expr:gte(t,n_forced*%d)" % a.seg]
         cmd = [FFMPEG, "-y", "-v", "error", "-i", a.video] + vpart + \
               ["-c:a", "aac", "-b:a", "96k", "-ac", "2",
@@ -1377,7 +1400,7 @@ function renderLib() {
 /* ---------- innstillinger: arbeidsmappe og utmappe ---------- */
 const VIDEO_EXT = /\.(mov|mp4|m4v|mkv|avi|webm|mts|m2ts|mxf|wmv|mpg|mpeg|3gp)$/i;
 // Vanlige lydformater. Lydfiler transkriberes og klippes som video, men spilleren viser ikke bilde.
-const AUDIO_EXT = /\.(mp3|m4a|wav|aac|flac|ogg|oga|opus|wma|aif|aiff|amr|caf)$/i;
+const AUDIO_EXT = /\.(mp3|m4a|wav|aac|flac|ogg|oga|opus|wma|aif|aiff|amr|caf|qta)$/i;
 const MEDIA_EXT = { test: (n) => VIDEO_EXT.test(n) || AUDIO_EXT.test(n) };
 const isAudio = (p) => AUDIO_EXT.test(String(p));
 let settings = { inDir: "", outDir: "", same: true };
@@ -1471,7 +1494,7 @@ function helpHtml() {
 
     <h3 id="h-start">Kom i gang</h3>
     <ol>
-      <li>Trykk <b>Ny video</b>. Dra en video eller lydfil inn i vinduet, eller trykk <b>Finn fil ...</b>. Filer på opptil 4 GB går fint. Lydformater som MP3, M4A, WAV, AAC, FLAC, OGG, Opus, WMA, AIFF og AMR virker også.</li>
+      <li>Trykk <b>Ny video</b>. Dra en video eller lydfil inn i vinduet, eller trykk <b>Finn fil ...</b>. Filer på opptil 4 GB går fint. Lydformater som MP3, M4A, WAV, AAC, FLAC, OGG, Opus, WMA, AIFF og AMR virker også, og lagdelte taleopptak fra iPhone (QTA), der alle lagene mikses sammen.</li>
       <li>Velg språk og trykk <b>Start transkribering</b>. Du ser fremdrift og omtrentlig tid igjen. Du kan lukke appen mens den jobber, og du får varsel når den er ferdig.</li>
       <li>Vil du bare klippe, trykk <b>Åpne i spilleren uten transkribering</b>. Du kan transkribere senere med <b>Transkriber denne videoen</b>.</li>
       <li>Når teksten er ferdig, kan du gi talerne navn i feltene over teksten. Bruk <b>Søk i teksten</b> og <b>Kopier tekst</b> etter behov.</li>
@@ -1489,7 +1512,7 @@ function helpHtml() {
     <pre>1:24-1:52 Innledning
 3:10-3:45
 1:02:03-1:04:30 Avslutning</pre>
-    <p>Trykk <b>Lag alle klipp</b>. Klippene får navn etter tidspunktet, for eksempel <code>video_01m24s-01m52s.mov</code>. Klipp fra lydfiler får samme format som originalen (AMR blir M4A). Originalfilen endres aldri.</p>
+    <p>Trykk <b>Lag alle klipp</b>. Klippene får navn etter tidspunktet, for eksempel <code>video_01m24s-01m52s.mov</code>. Klipp fra lydfiler får samme format som originalen (AMR og QTA blir M4A). Originalfilen endres aldri.</p>
     <table>
       <tr><td><b>Eksakt kutt</b></td><td>Kutter nøyaktig der du har markert. Bildet blir visuelt likt originalen.</td></tr>
       <tr><td><b>Tapsfri kopi</b></td><td>Raskest, og bildet endres ikke. Klippet kan starte et lite øyeblikk før markeringen.</td></tr>
@@ -2276,7 +2299,7 @@ async function makeBatch() {
   if (await running("clip")) { $("clipErr").textContent = "Snippmaster lager allerede klipp. Vent til køen er ferdig."; return; }
   const od = j.outDir || J(settings.outDir, stemOf(j.video));
   await D.fs.mkdir(od, { recursive: true }).catch(() => {});
-  const ext = /\.amr$/i.test(j.video) ? ".m4a" : extOf(j.video), stem = stemOf(j.video), mode = $("mode").value, boost = $("boostIn").checked, denoise = $("denoiseIn").value;
+  const ext = /\.(amr|qta)$/i.test(j.video) ? ".m4a" : extOf(j.video), stem = stemOf(j.video), mode = $("mode").value, boost = $("boostIn").checked, denoise = $("denoiseIn").value;
   settings.boost = boost; settings.denoise = denoise; saveSettings();
   const taken = new Set();
   const queue = [];

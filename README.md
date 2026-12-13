@@ -77,6 +77,8 @@ Trykk **Ny video** og dra en video eller lydfil inn i vinduet, eller trykk **Fin
 
 De vanligste lydformatene virker: MP3, M4A, WAV, AAC, FLAC, OGG, Opus, WMA, AIFF, CAF og AMR (fra mobilopptak). En lydfil spilles av i samme spiller som en video, bare uten bilde.
 
+Fra iPhone virker video fra kameraet (`.MOV`, også HEVC og HDR), vanlige taleopptak (`.m4a`) og lagdelte taleopptak (`.qta`). I lagdelte opptak mikses alle lagene sammen, slik at både transkripsjonen, avspillingen og klippene får med alt.
+
 ### 2. Transkriber, eller gå rett til spilleren
 
 - Velg språk og trykk **Start transkribering**. Du ser fremdrift og omtrentlig tid igjen. Du kan lukke appen mens den jobber. Jobben fortsetter i bakgrunnen, og du får varsel når den er ferdig.
@@ -128,7 +130,7 @@ Velg innstillinger og trykk **Lag alle klipp**:
 - **Løft svak tale:** Jevner ut lyden, slik at svake partier blir tydelige. Slått på som standard.
 - **Støyfilter:** *Av*, *Lett* eller *Kraftig*. Start med *Lett*. *Kraftig* fjerner mer, men kan gjøre stemmen litt metallisk. Filteret tar jevn støy som sus og vifter, ikke plutselige lyder.
 
-Klippene havner i resultatmappen. Trykk **Resultatmappe** for å åpne den. Klipp fra lydfiler får samme format som originalen, bortsett fra AMR, som blir M4A. Originalfilen endres aldri.
+Klippene havner i resultatmappen. Trykk **Resultatmappe** for å åpne den. Klipp fra lydfiler får samme format som originalen, bortsett fra AMR og QTA, som blir M4A. Originalfilen endres aldri.
 
 ### 6. Rydd
 
